@@ -1,0 +1,258 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace Inkstone;
+
+public partial class MainWindow : Window
+{
+    private readonly string[] args;
+    private readonly DispatcherTimer debounce = new() { Interval = TimeSpan.FromMilliseconds(360) };
+    private PreviewController? preview;
+    private ExportService? exporter;
+    private RenderSnapshot? snapshot;
+    private string? filePath;
+    private string baseDirectory = Path.Combine(AppContext.BaseDirectory, "Samples");
+    private string savedText = "", newline = "\n";
+    private Encoding encoding = new UTF8Encoding(false);
+    private bool initialized, busy, closingApproved;
+    private double zoom = 1;
+
+    public MainWindow(string[] args)
+    {
+        this.args = args; InitializeComponent();
+        if (args.Contains("--verify")) ShowActivated = false;
+        debounce.Tick += async (_, _) => { debounce.Stop(); if (!busy) await RefreshPreviewAsync(); };
+        PreviewKeyDown += HandleShortcuts;
+    }
+    private bool Dirty => Editor.Text != savedText;
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            preview = new(Preview); preview.LinkClicked += OpenLink;
+            await preview.InitializeAsync(); exporter = new(); initialized = true;
+            if (args.Contains("--verify")) { await VerifyAsync(); return; }
+            var input = args.FirstOrDefault(s => !s.StartsWith("--"));
+            if (input is not null && File.Exists(input)) await LoadFileAsync(Path.GetFullPath(input));
+            else await LoadWelcomeAsync();
+            Editor.Focus();
+        }
+        catch (Exception ex)
+        {
+            Status.Text = "初始化未完成";
+            if (args.Contains("--verify")) { WriteVerificationError(ex); closingApproved = true; Application.Current.Shutdown(1); }
+            else MessageBox.Show(this, "无法准备阅读环境：" + ex.Message + "\n\n请确认已安装 Microsoft Edge WebView2 Runtime，或重新运行安装程序。", "墨阅 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+    private async Task LoadWelcomeAsync()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Samples", "欢迎使用.md");
+        filePath = null; baseDirectory = Path.GetDirectoryName(path)!; encoding = new UTF8Encoding(false); newline = "\n";
+        Editor.Text = File.Exists(path) ? await File.ReadAllTextAsync(path) : "# 欢迎使用墨阅\n\n打开或拖入一个 Markdown 文件，开始阅读与编辑。";
+        savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = default; UpdateTitle(); await RefreshPreviewAsync();
+    }
+    private async Task LoadFileAsync(string path)
+    {
+        var info = new FileInfo(path); if (info.Length > 32 * 1024 * 1024) throw new IOException("文档超过 32 MB，请拆分后打开。");
+        var doc = await DocumentFiles.ReadAsync(path);
+        filePath = path; baseDirectory = Path.GetDirectoryName(path)!; encoding = doc.Encoding; newline = doc.Text.Contains("\r\n") ? "\r\n" : "\n";
+        Editor.Text = doc.Text; savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); UpdateTitle(); await RefreshPreviewAsync();
+    }
+    private void UpdateTitle()
+    {
+        var name = filePath is null ? "未命名文档.md" : Path.GetFileName(filePath);
+        Title = (Dirty ? "● " : "") + name + " — 墨阅 Markdown"; FileLabel.Text = name + (Dirty ? " · 未保存" : ""); FileLabel.ToolTip = filePath ?? "保存时选择位置";
+    }
+    private async Task RefreshPreviewAsync()
+    {
+        if (!initialized || preview is null) return;
+        var source = Editor.Text; var directory = baseDirectory;
+        try
+        {
+            Status.Text = "正在更新预览…";
+            var result = await preview.RenderAsync(source, directory);
+            if (source != Editor.Text || directory != baseDirectory) return;
+            snapshot = result; Outline.ItemsSource = result.Headings;
+            Status.Text = result.Warnings.Length == 0 ? "本地文档 · 预览已更新" : $"预览含 {result.Warnings.Length} 项提示 · 帮助 → 查看当前文档提示";
+        }
+        catch (Exception ex) { Status.Text = "预览未完成：" + ex.Message; }
+    }
+    private void Editor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (FileLabel is null) return; UpdateTitle();
+        if (initialized && !busy) { debounce.Stop(); debounce.Start(); }
+        UpdateCursor();
+    }
+    private void Editor_SelectionChanged(object sender, RoutedEventArgs e) => UpdateCursor();
+    private void UpdateCursor()
+    {
+        if (CursorStatus is null) return;
+        var line = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (line < 0) line = 0;
+        var start = Editor.GetCharacterIndexFromLineIndex(line); if (start < 0) start = 0;
+        CursorStatus.Text = $"{Editor.Text.Length:N0} 字符   行 {line + 1} : {Editor.CaretIndex - start + 1}   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}";
+    }
+    private async Task<bool> ConfirmUnsavedAsync()
+    {
+        if (!Dirty) return true;
+        var choice = MessageBox.Show(this, "当前文档有未保存的修改，要保存后继续吗？", "保存修改", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        return choice == MessageBoxResult.No || (choice == MessageBoxResult.Yes && await SaveAsync(false));
+    }
+    private async Task<bool> SaveAsync(bool saveAs)
+    {
+        var path = filePath;
+        if (path is null || saveAs)
+        {
+            var dialog = new SaveFileDialog { Title = "保存 Markdown", Filter = "Markdown 文档 (*.md)|*.md|所有文件 (*.*)|*.*", FileName = path is null ? "未命名文档.md" : Path.GetFileName(path), DefaultExt = ".md", AddExtension = true };
+            if (dialog.ShowDialog(this) != true) return false; path = dialog.FileName;
+        }
+        if (filePath == path && File.Exists(path) && !saveAs && File.GetLastWriteTimeUtc(path) > loadedWriteTimeUtc && loadedWriteTimeUtc != default)
+            if (MessageBox.Show(this, "此文件已被其他程序修改。仍要用当前内容覆盖吗？", "文件已更新", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return false;
+        var text = Editor.Text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", newline);
+        await DocumentFiles.WriteAtomicAsync(path, text, encoding);
+        filePath = path; baseDirectory = Path.GetDirectoryName(path)!; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path);
+        savedText = Editor.Text; UpdateTitle(); Status.Text = "已保存 · " + path; await RefreshPreviewAsync(); return true;
+    }
+    private DateTime loadedWriteTimeUtc;
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy || !initialized) return;
+        busy = true; debounce.Stop(); ExportButtons.IsEnabled = false; Editor.IsReadOnly = true;
+        try { await action(); }
+        catch (Exception ex) { Status.Text = "操作未完成"; MessageBox.Show(this, ex.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Error); }
+        finally { busy = false; ExportButtons.IsEnabled = true; Editor.IsReadOnly = false; UpdateCursor(); }
+    }
+    private async void Open_Click(object sender, RoutedEventArgs e)
+    {
+        await RunAsync(async () => {
+            var dialog = new OpenFileDialog { Title = "打开 Markdown", Filter = "Markdown 文档 (*.md;*.markdown)|*.md;*.markdown|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*" };
+            if (dialog.ShowDialog(this) == true && await ConfirmUnsavedAsync()) { await LoadFileAsync(dialog.FileName); loadedWriteTimeUtc = File.GetLastWriteTimeUtc(dialog.FileName); }
+        });
+    }
+    private async void New_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => {
+        if (!await ConfirmUnsavedAsync()) return;
+        filePath = null; baseDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments); encoding = new UTF8Encoding(false); newline = "\n"; loadedWriteTimeUtc = default;
+        Editor.Text = ""; savedText = ""; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; UpdateTitle(); await RefreshPreviewAsync(); Editor.Focus();
+    });
+    private async void Save_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(false); });
+    private async void SaveAs_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(true); });
+    private async void Help_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => { if (await ConfirmUnsavedAsync()) await LoadWelcomeAsync(); });
+    private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+    private async void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (closingApproved) return;
+        e.Cancel = true;
+        if (busy) { Status.Text = "请等待当前操作完成后再关闭。"; return; }
+        await RunAsync(async () => { if (await ConfirmUnsavedAsync()) { closingApproved = true; _ = Dispatcher.BeginInvoke(new Action(Close)); } });
+    }
+    protected override void OnClosed(EventArgs e) { debounce.Stop(); preview?.Dispose(); base.OnClosed(e); }
+    private void Window_DragOver(object sender, DragEventArgs e) { e.Effects = !busy && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; }
+    private async void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
+            await RunAsync(async () => { if (await ConfirmUnsavedAsync()) { await LoadFileAsync(paths[0]); loadedWriteTimeUtc = File.GetLastWriteTimeUtc(paths[0]); } });
+    }
+    private async void OpenLink(string href)
+    {
+        if (Uri.TryCreate(href, UriKind.Absolute, out var uri) && (uri.Scheme == "http" || uri.Scheme == "https"))
+        {
+            try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); } catch (Exception ex) { Status.Text = ex.Message; } return;
+        }
+        await RunAsync(async () => {
+            var path = Path.GetFullPath(Uri.UnescapeDataString(href.Split('#')[0]), baseDirectory);
+            if (Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(path).Equals(".markdown", StringComparison.OrdinalIgnoreCase))
+            { if (await ConfirmUnsavedAsync()) { await LoadFileAsync(path); loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); } }
+            else Status.Text = "支持打开网页链接和 Markdown 文档链接。";
+        });
+    }
+    private async void Outline_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (Outline.SelectedItem is not Heading item || preview is null) return;
+        await preview.ScrollToAsync(item.Id);
+        // Source lines are logical lines, independent of the editor's visual wrapping.
+        var lines = Editor.Text.Split('\n'); var index = lines.Take(item.Line - 1).Sum(s => s.Length + 1);
+        Editor.CaretIndex = Math.Min(index, Editor.Text.Length); var visualLine = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (visualLine >= 0) Editor.ScrollToLine(visualLine);
+    }
+    private void Find_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Visible; FindText.Focus(); FindText.SelectAll(); }
+    private void CloseFind_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Collapsed; Editor.Focus(); }
+    private void FindText_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) FindNext_Click(sender, e); if (e.Key == Key.Escape) CloseFind_Click(sender, e); }
+    private void FindNext_Click(object sender, RoutedEventArgs e)
+    {
+        var query = FindText.Text; if (query.Length == 0) return;
+        var start = Math.Min(Editor.SelectionStart + Editor.SelectionLength, Editor.Text.Length);
+        var index = Editor.Text.IndexOf(query, start, StringComparison.CurrentCultureIgnoreCase); if (index < 0) index = Editor.Text.IndexOf(query, StringComparison.CurrentCultureIgnoreCase);
+        if (index < 0) { Status.Text = "未找到：“" + query + "”"; return; }
+        Editor.Focus(); Editor.Select(index, query.Length); var line = Editor.GetLineIndexFromCharacterIndex(index); if (line >= 0) Editor.ScrollToLine(line); Status.Text = "已定位：“" + query + "”";
+    }
+    private void SetZoom(double value) { zoom = Math.Clamp(value, 0.6, 2); Editor.FontSize = 14 * zoom; if (Preview.CoreWebView2 is not null) Preview.ZoomFactor = zoom; UpdateCursor(); }
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => SetZoom(zoom + .1);
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => SetZoom(zoom - .1);
+    private void ZoomReset_Click(object sender, RoutedEventArgs e) => SetZoom(1);
+    private void Warnings_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, snapshot?.Warnings.Length > 0 ? string.Join("\n\n", snapshot.Warnings) : "当前预览没有发现转换提示。", "文档提示", MessageBoxButton.OK, snapshot?.Warnings.Length > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    private void About_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, "墨阅 Markdown " + UpdateService.CurrentVersion.ToString(3) + "\n\n本地阅读、编辑与导出。\nHTML · PDF · Word\n\n使用文件菜单或 Ctrl+O 打开文档。\n第三方组件许可见安装目录 THIRD-PARTY-NOTICES.txt。", "关于墨阅");
+    private void Update_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || !initialized) return;
+        new UpdateWindow(ConfirmUnsavedAsync, () => { closingApproved = true; Close(); }) { Owner = this }.ShowDialog();
+    }
+    private void HandleShortcuts(object sender, KeyEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == 0 || busy) return;
+        if (e.Key == Key.N) New_Click(sender, e);
+        else if (e.Key == Key.O) Open_Click(sender, e);
+        else if (e.Key == Key.S) { if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) SaveAs_Click(sender, e); else Save_Click(sender, e); }
+        else if (e.Key == Key.F) Find_Click(sender, e);
+        else if (e.Key is Key.OemPlus or Key.Add) SetZoom(zoom + .1);
+        else if (e.Key is Key.OemMinus or Key.Subtract) SetZoom(zoom - .1);
+        else if (e.Key == Key.D0) SetZoom(1);
+        else return; e.Handled = true;
+    }
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        var format = (string)((Button)sender).Tag;
+        await RunAsync(async () => {
+            var dialog = new SaveFileDialog { Title = "导出 " + format.ToUpperInvariant(), Filter = $"{format.ToUpperInvariant()} 文件 (*.{format})|*.{format}", DefaultExt = "." + format, AddExtension = true, FileName = Path.GetFileNameWithoutExtension(filePath ?? "文档.md") + "." + format };
+            if (dialog.ShowDialog(this) != true) return;
+            Status.Text = "正在准备导出，请稍候…";
+            var source = Editor.Text; snapshot = await preview!.RenderAsync(source, baseDirectory); Outline.ItemsSource = snapshot.Headings;
+            if (snapshot.Warnings.Length > 0 && MessageBox.Show(this, string.Join("\n\n", snapshot.Warnings.Take(8)) + "\n\n输出可能不完整。仍然继续导出吗？", "发现文档问题", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { Status.Text = "已取消导出，请先处理文档提示。"; return; }
+            var warnings = snapshot.Warnings;
+            if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
+            else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, OrientationBox.SelectedIndex == 1);
+            else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot)).Warnings;
+            Status.Text = warnings.Length == 0 ? "已导出 · " + dialog.FileName : $"已导出（含 {warnings.Length} 项提示，请检查）· {dialog.FileName}";
+            if (warnings.Length > 0) MessageBox.Show(this, "文件已生成，但含以下问题：\n\n" + string.Join("\n\n", warnings), "导出含提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        });
+    }
+    private string VerificationOutput => args.SkipWhile(s => s != "--out").Skip(1).FirstOrDefault() ?? Path.Combine(AppContext.BaseDirectory, "Verification");
+    private async Task VerifyAsync()
+    {
+        busy = true; debounce.Stop(); Editor.IsReadOnly = true;
+        var input = args.SkipWhile(s => s != "--verify").Skip(1).FirstOrDefault() ?? throw new IOException("缺少验收文档路径。");
+        var output = Path.GetFullPath(VerificationOutput); Directory.CreateDirectory(output);
+        var doc = await DocumentFiles.ReadAsync(input); Editor.Text = doc.Text; savedText = Editor.Text; filePath = Path.GetFullPath(input); baseDirectory = Path.GetDirectoryName(filePath)!; UpdateTitle();
+        snapshot = await preview!.RenderAsync(doc.Text, baseDirectory); Outline.ItemsSource = snapshot.Headings;
+        await exporter!.SaveHtmlAsync(Path.Combine(output, "document.html"), snapshot, "墨阅导出验收");
+        await preview.SavePdfAsync(Path.Combine(output, "document.pdf"), false);
+        await preview.SavePdfAsync(Path.Combine(output, "document-landscape.pdf"), true);
+        var word = await exporter.SaveWordAsync(Path.Combine(output, "document.docx"), doc.Text, snapshot);
+        await preview.CaptureAsync(Path.Combine(output, "preview.png"));
+        // Exercise the real file service with non-ASCII paths and a save/read cycle.
+        var roundtrip = Path.Combine(output, "中文 保存往返.md"); await DocumentFiles.WriteAtomicAsync(roundtrip, doc.Text, doc.Encoding); var reopened = await DocumentFiles.ReadAsync(roundtrip);
+        if (reopened.Text != doc.Text) throw new IOException("保存后重读的内容不一致。");
+        var report = new { status = word.Warnings.Length == 0 ? "passed" : "warnings", input, imageCount = snapshot.Images.Length, diagramCount = snapshot.Diagrams.Count(d => d.Png is not null), headingCount = snapshot.Headings.Length, warnings = word.Warnings, roundtrip = true };
+        await File.WriteAllTextAsync(Path.Combine(output, "report.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+        closingApproved = true; Application.Current.Shutdown(word.Warnings.Length == 0 ? 0 : 2);
+    }
+    private void WriteVerificationError(Exception ex)
+    {
+        Directory.CreateDirectory(VerificationOutput); File.WriteAllText(Path.Combine(VerificationOutput, "error.txt"), ex.ToString());
+    }
+}

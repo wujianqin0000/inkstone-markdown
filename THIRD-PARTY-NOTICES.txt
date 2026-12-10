@@ -1,0 +1,17 @@
+墨阅 Markdown bundles third-party software for local processing.
+
+Microsoft.Web.WebView2 - Microsoft, BSD-3-Clause. Runtime redistribution is subject to Microsoft's WebView2 terms.
+https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26/License
+
+Pandoc 3.14 - John MacFarlane and contributors, GPL-2.0-or-later.
+Distributed as a separate unmodified executable. Copyright/license text is in Tools/pandoc.
+Corresponding source: https://github.com/jgm/pandoc/tree/3.14
+Source archives: https://github.com/jgm/pandoc/releases/tag/3.14
+
+markdown-it 15.0.3 - MIT
+KaTeX 0.16.25 - MIT; KaTeX fonts - SIL Open Font License
+Mermaid 11.12.2 - MIT
+highlight.js 11.11.1 - BSD-3-Clause
+esbuild is a build-time tool (MIT), not required on the end user's computer.
+
+Complete npm dependency license notices are generated into Web/third-party-licenses.txt by the build script.

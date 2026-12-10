@@ -1,0 +1,147 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace InkstoneSetup {
+internal static class Setup {
+    internal const string Marker = ".inkstone-install";
+    internal const string Manifest = ".inkstone-files.txt";
+    internal const string ProductKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkstone";
+    internal const string ProgId = "Inkstone.Markdown";
+    internal static string DefaultTarget { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Inkstone"); } }
+    [STAThread] private static int Main(string[] args) {
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        if (!Environment.Is64BitOperatingSystem) { MessageBox.Show("墨阅需要 64 位 Windows 10/11。", "墨阅安装"); return 1; }
+        string target = ReadArg(args, "--target") ?? RegisteredTarget() ?? DefaultTarget;
+        bool silent = args.Contains("--silent"), register = !args.Contains("--no-register");
+        if (silent) { try { Install(target, register, delegate(int p, string s) {}); return 0; } catch(Exception ex) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "Inkstone-setup-error.txt"), ex.ToString()); return 1; } }
+        Application.Run(new SetupForm(target, register)); return 0;
+    }
+    internal static string ReadArg(string[] args, string key) { int i=Array.IndexOf(args,key); return i>=0 && i+1<args.Length ? args[i+1] : null; }
+    internal static string RegisteredTarget() { using(var key=Registry.CurrentUser.OpenSubKey(ProductKey)) return key==null?null:key.GetValue("InstallLocation") as string; }
+    internal static bool HasWebView() {
+        const string guid="{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+        foreach(var hive in new[]{Registry.CurrentUser, Registry.LocalMachine}) foreach(var prefix in new[]{@"Software\Microsoft\EdgeUpdate\Clients\",@"Software\WOW6432Node\Microsoft\EdgeUpdate\Clients\"})
+            using(var key=hive.OpenSubKey(prefix+guid)) { Version v; if(key!=null && Version.TryParse(key.GetValue("pv") as string,out v) && v>new Version(0,0,0,0)) return true; }
+        return false;
+    }
+    internal static void Install(string requested, bool register, Action<int,string> report) {
+        string target=Path.GetFullPath(requested).TrimEnd(Path.DirectorySeparatorChar);
+        if(target.Length<5 || target==Path.GetPathRoot(target).TrimEnd('\\')) throw new IOException("请选择独立的程序文件夹。");
+        if(Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any() && !ValidMarker(target)) throw new IOException("此文件夹已有其他文件。请选择空文件夹，或原有的墨阅安装目录。");
+        if(Directory.Exists(target) && (File.GetAttributes(target)&FileAttributes.ReparsePoint)!=0) throw new IOException("安装目录不能是链接或挂载点。");
+        var existing=Path.Combine(target,"Inkstone.exe");
+        if(File.Exists(existing)) {
+            var old=FileVersionInfo.GetVersionInfo(existing).FileVersion; Version version;
+            if(Version.TryParse(old,out version) && version>Version.Parse(BuildInfo.Version)) throw new IOException("已安装的版本更新，已阻止降级安装。");
+            var deadline=DateTime.UtcNow.AddSeconds(12);
+            while(true) { try { using(var file=File.Open(existing,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){} break; } catch(IOException) { if(DateTime.UtcNow>deadline)throw new IOException("请先保存文档并关闭所有墨阅窗口，然后重试安装。"); Thread.Sleep(300); } }
+        }
+        report(2,"检查本地阅读环境…");
+        if(!HasWebView()) {
+            var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("webview2");
+            if(resource==null)throw new IOException("缺少 WebView2 Runtime，请使用包含离线运行环境的完整安装包。");
+            var runtime=Path.Combine(Path.GetTempPath(),"Inkstone-WebView2-"+Guid.NewGuid().ToString("N")+".exe");
+            try { using(resource)using(var file=File.Create(runtime))resource.CopyTo(file);
+                using(var p=Process.Start(new ProcessStartInfo(runtime,"/silent /install"){UseShellExecute=false,CreateNoWindow=true})) { if(!p.WaitForExit(300000))throw new IOException("WebView2 安装超时，请重试。"); }
+                if(!HasWebView())throw new IOException("WebView2 Runtime 安装未完成，请检查系统安装权限。");
+            } finally { try { File.Delete(runtime); }catch{} }
+        }
+        Directory.CreateDirectory(target);
+        bool upgrading=ValidMarker(target);
+        var hashes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var hashFile=Path.Combine(target,".inkstone-hashes.txt");
+        if(upgrading&&File.Exists(hashFile))foreach(var line in File.ReadAllLines(hashFile)){var parts=line.Split('|');if(parts.Length==2)hashes[parts[0]]=parts[1];}
+        var installed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(ValidMarker(target) && File.Exists(Path.Combine(target,Manifest))) foreach(var line in File.ReadAllLines(Path.Combine(target,Manifest)))installed.Add(line);
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)) {
+            int i=0;
+            foreach(var entry in zip.Entries) {
+                if(string.IsNullOrEmpty(entry.Name))continue;
+                var rel=entry.FullName.Replace('/',Path.DirectorySeparatorChar);
+                var destination=SafeChild(target,rel);Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                // Reject junctions inside an existing installation before copying files.
+                var check=Path.GetDirectoryName(destination);while(check.Length>=target.Length){if(Directory.Exists(check)&&(File.GetAttributes(check)&FileAttributes.ReparsePoint)!=0)throw new IOException("安装目录含链接，已停止写入。");if(check==target)break;check=Path.GetDirectoryName(check);}
+                string oldHash;
+                if(upgrading&&File.Exists(destination)&&rel.StartsWith("Samples\\",StringComparison.OrdinalIgnoreCase)&&(!hashes.TryGetValue(rel,out oldHash)||oldHash!=FileHash(destination))){
+                    if(!hashes.ContainsKey(rel))using(var input=entry.Open())using(var hash=SHA256.Create())hashes[rel]=BitConverter.ToString(hash.ComputeHash(input)).Replace("-","");
+                    installed.Add(rel);continue;
+                }
+                using(var input=entry.Open())using(var output=File.Create(destination))input.CopyTo(output);
+                hashes[rel]=FileHash(destination);
+                installed.Add(rel); report(10+(++i*82/zip.Entries.Count),"正在安装墨阅与本地转换组件…");
+            }
+        }
+        File.WriteAllText(Path.Combine(target,Marker),"INKSTONE-1\n"+(register?"registered":"isolated"));
+        File.WriteAllLines(hashFile,hashes.Select(p=>p.Key+"|"+p.Value).ToArray());
+        installed.Add(Marker);installed.Add(Manifest);installed.Add(".inkstone-hashes.txt");File.WriteAllLines(Path.Combine(target,Manifest),installed.OrderBy(s=>s).ToArray());
+        if(register) { report(95,"创建快捷方式和文件打开入口…");Register(target); }
+        report(100,"安装完成");
+    }
+    internal static bool ValidMarker(string target) { var path=Path.Combine(target,Marker);return File.Exists(path)&&File.ReadAllText(path).StartsWith("INKSTONE-1\n",StringComparison.Ordinal); }
+    internal static string FileHash(string path){using(var stream=File.OpenRead(path))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","");}
+    internal static string SafeChild(string root,string relative) {
+        if(Path.IsPathRooted(relative))throw new IOException("安装文件路径无效。");
+        var full=Path.GetFullPath(Path.Combine(root,relative));if(!full.StartsWith(root.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("安装文件超出目标目录。");return full;
+    }
+    private static void Register(string target) {
+        string exe=Path.Combine(target,"Inkstone.exe"),icon=exe+",0";
+        using(var key=Registry.CurrentUser.CreateSubKey(@"Software\Classes\"+ProgId))key.SetValue("","Markdown 文档（墨阅）");
+        SetKey(@"Software\Classes\"+ProgId+@"\DefaultIcon","",icon);
+        SetKey(@"Software\Classes\"+ProgId+@"\shell\open\command","","\""+exe+"\" \"%1\"");
+        foreach(var ext in new[]{".md",".markdown"})SetKey(@"Software\Classes\"+ext+@"\OpenWithProgids",ProgId,"");
+        SetKey(@"Software\Classes\Applications\Inkstone.exe","FriendlyAppName","墨阅 Markdown");
+        SetKey(@"Software\Classes\Applications\Inkstone.exe\shell\open\command","","\""+exe+"\" \"%1\"");
+        foreach(var ext in new[]{".md",".markdown"})SetKey(@"Software\Classes\Applications\Inkstone.exe\SupportedTypes",ext,"");
+        using(var key=Registry.CurrentUser.CreateSubKey(ProductKey)) {
+            key.SetValue("DisplayName","墨阅 Markdown");key.SetValue("DisplayVersion",BuildInfo.Version);key.SetValue("Publisher","墨阅 Markdown");key.SetValue("InstallLocation",target);key.SetValue("DisplayIcon",icon);
+            key.SetValue("UninstallString","\""+Path.Combine(target,"Uninstall.exe")+"\"");key.SetValue("NoModify",1);key.SetValue("NoRepair",1);
+        }
+        Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"墨阅 Markdown.lnk"),exe,target);
+        var menu=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"墨阅 Markdown");Directory.CreateDirectory(menu);
+        Shortcut(Path.Combine(menu,"墨阅 Markdown.lnk"),exe,target);Shortcut(Path.Combine(menu,"卸载墨阅.lnk"),Path.Combine(target,"Uninstall.exe"),target);
+        SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
+    }
+    private static void SetKey(string path,string name,string value){using(var key=Registry.CurrentUser.CreateSubKey(path))key.SetValue(name,value);}
+    private static void Shortcut(string path,string executable,string target){dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(path);link.TargetPath=executable;link.WorkingDirectory=target;link.IconLocation=executable+",0";link.Save();Marshal.FinalReleaseComObject(link);Marshal.FinalReleaseComObject(shell);}
+    [DllImport("shell32.dll")]private static extern void SHChangeNotify(uint a,uint b,IntPtr c,IntPtr d);
+}
+
+internal sealed class SetupForm:Form {
+    private TextBox target;private Button install,browse;private Label status;private ProgressBar progress;private CheckBox launch;private bool active,complete;private bool register;
+    internal SetupForm(string directory,bool register) {
+        this.register=register;Text="安装墨阅 Markdown";ClientSize=new Size(610,350);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.FromArgb(245,247,245);
+        Icon=Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+        var title=new Label{Text="墨阅 Markdown",Font=new Font(Font.FontFamily,23,FontStyle.Bold),ForeColor=Color.FromArgb(25,63,52),AutoSize=true,Location=new Point(28,24)};Controls.Add(title);
+        Controls.Add(new Label{Text="阅读、编辑与导出 · "+BuildInfo.Version,AutoSize=true,ForeColor=Color.FromArgb(102,122,109),Location=new Point(31,75)});
+        Controls.Add(new Label{Text="安装位置（为当前用户安装，无需管理员权限）",AutoSize=true,Location=new Point(30,119)});
+        target=new TextBox{Text=directory,Location=new Point(30,148),Size=new Size(455,29)};Controls.Add(target);
+        browse=new Button{Text="浏览…",Location=new Point(495,146),Size=new Size(85,30)};browse.Click+=delegate{using(var dialog=new FolderBrowserDialog{SelectedPath=target.Text,Description="选择墨阅安装文件夹"})if(dialog.ShowDialog(this)==DialogResult.OK)target.Text=Path.Combine(dialog.SelectedPath,"Inkstone");};Controls.Add(browse);
+        status=new Label{Text="附带本地转换组件和离线阅读环境，升级保留文档与设置。",Location=new Point(30,195),Size=new Size(550,44)};Controls.Add(status);
+        progress=new ProgressBar{Location=new Point(30,242),Size=new Size(550,7)};Controls.Add(progress);
+        launch=new CheckBox{Text="安装完成后启动墨阅",Checked=true,AutoSize=true,Location=new Point(30,281)};Controls.Add(launch);
+        install=new Button{Text="开始安装",Location=new Point(456,276),Size=new Size(124,38),BackColor=Color.FromArgb(20,125,112),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};install.Click+=InstallClick;Controls.Add(install);
+        FormClosing+=delegate(object s,FormClosingEventArgs e){if(active)e.Cancel=true;};
+    }
+    private async void InstallClick(object sender,EventArgs e) {
+        if(complete){Close();return;}active=true;install.Enabled=browse.Enabled=target.Enabled=launch.Enabled=false;
+        try {
+            var directory=target.Text;await Task.Run(()=>Setup.Install(directory,register,(p,s)=>BeginInvoke(new Action(()=>{progress.Value=Math.Min(100,p);status.Text=s;}))));
+            complete=true;status.Text="安装完成。可从快捷方式启动，也可在 Windows 中设为 .md 默认打开程序。";install.Text="完成";
+            if(launch.Checked)Process.Start(new ProcessStartInfo(Path.Combine(directory,"Inkstone.exe")){UseShellExecute=true});
+        }catch(Exception ex){status.Text="安装未完成："+ex.Message;MessageBox.Show(this,ex.Message,"安装未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);browse.Enabled=target.Enabled=launch.Enabled=true;}
+        finally{active=false;install.Enabled=true;}
+    }
+}
+}

@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+.cache/
+node_modules/
+tools/
+dist/
+artifacts/
+*.user
+src/Inkstone/Web/
+scripts/github-local-auth.mjs

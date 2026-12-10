@@ -1,0 +1,50 @@
+<Window x:Class="Inkstone.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+ Title="墨阅 Markdown" Width="1420" Height="900" MinWidth="1000" MinHeight="640" Background="#F5F7F5" FontFamily="Microsoft YaHei UI" FontSize="13" WindowStartupLocation="CenterScreen" AllowDrop="True" Loaded="Window_Loaded" Closing="Window_Closing" Drop="Window_Drop" PreviewDragOver="Window_DragOver">
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="72"/><RowDefinition Height="32"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="32"/></Grid.RowDefinitions>
+  <Border Background="#F5F7F5" BorderBrush="#DDE5DF" BorderThickness="0,0,0,1" Padding="22,0">
+   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment="Center"><TextBlock Text="墨阅 Markdown" FontSize="23" FontWeight="SemiBold" Foreground="#193F34"/><TextBlock Text="让文字有序，让阅读从容" FontSize="11" Foreground="#7C8A80" Margin="1,4,0,0"/></StackPanel>
+    <StackPanel x:Name="ExportButtons" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+     <Button Content="打开文件" Click="Open_Click" ToolTip="Ctrl+O" Margin="0,0,16,0"/>
+     <ComboBox x:Name="OrientationBox" Width="94" SelectedIndex="0" VerticalContentAlignment="Center" Margin="0,0,10,0" ToolTip="PDF 纸张方向"><ComboBoxItem Content="A4 纵向"/><ComboBoxItem Content="A4 横向"/></ComboBox>
+     <Button Content="导出 HTML" Tag="html" Click="Export_Click"/><Button Content="导出 PDF" Tag="pdf" Click="Export_Click"/>
+     <Button Content="导出 Word" Tag="docx" Click="Export_Click" Background="#147D70" BorderBrush="#147D70" Foreground="White" Margin="6,0,0,0"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <Menu Grid.Row="1" Background="#F5F7F5" Foreground="#40564A" Padding="10,0">
+   <MenuItem Header="文件"><MenuItem Header="新建" InputGestureText="Ctrl+N" Click="New_Click"/><MenuItem Header="打开…" InputGestureText="Ctrl+O" Click="Open_Click"/><Separator/><MenuItem Header="保存" InputGestureText="Ctrl+S" Click="Save_Click"/><MenuItem Header="另存为…" InputGestureText="Ctrl+Shift+S" Click="SaveAs_Click"/><Separator/><MenuItem Header="退出" Click="Exit_Click"/></MenuItem>
+   <MenuItem Header="编辑"><MenuItem Header="撤销" InputGestureText="Ctrl+Z" Command="ApplicationCommands.Undo" CommandTarget="{Binding ElementName=Editor}"/><MenuItem Header="重做" InputGestureText="Ctrl+Y" Command="ApplicationCommands.Redo" CommandTarget="{Binding ElementName=Editor}"/><Separator/><MenuItem Header="查找…" InputGestureText="Ctrl+F" Click="Find_Click"/></MenuItem>
+   <MenuItem Header="视图"><MenuItem Header="放大" InputGestureText="Ctrl++" Click="ZoomIn_Click"/><MenuItem Header="缩小" InputGestureText="Ctrl+-" Click="ZoomOut_Click"/><MenuItem Header="恢复缩放" InputGestureText="Ctrl+0" Click="ZoomReset_Click"/></MenuItem>
+   <MenuItem Header="更新"><MenuItem Header="检查更新…" Click="Update_Click"/></MenuItem>
+   <MenuItem Header="帮助"><MenuItem Header="打开示例与使用说明" Click="Help_Click"/><MenuItem Header="查看当前文档提示" Click="Warnings_Click"/><MenuItem Header="关于墨阅" Click="About_Click"/></MenuItem>
+  </Menu>
+  <Border x:Name="FindPanel" Grid.Row="2" Visibility="Collapsed" Background="#EAF2EC" Padding="18,8">
+   <StackPanel Orientation="Horizontal"><TextBlock Text="查找" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBox x:Name="FindText" Width="260" Padding="7,5" KeyDown="FindText_KeyDown"/><Button Content="下一个" Click="FindNext_Click" Margin="10,0,4,0"/><Button Content="关闭" Click="CloseFind_Click"/></StackPanel>
+  </Border>
+  <Grid Grid.Row="3" Margin="12,5,12,10">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="#EEF2EE" CornerRadius="8" BorderBrush="#DDE5DF" BorderThickness="1" Margin="0,0,8,0">
+    <DockPanel><StackPanel DockPanel.Dock="Top" Margin="14,16,10,12"><TextBlock Text="文档目录" Foreground="#526858" FontWeight="SemiBold"/><TextBlock Text="从标题快速跳转" FontSize="10" Foreground="#88948A" Margin="0,5,0,0"/></StackPanel>
+     <ListBox x:Name="Outline" Background="Transparent" BorderThickness="0" Foreground="#435B4D" SelectionChanged="Outline_SelectionChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="4,0,4,10"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12" Margin="4,6"/></DataTemplate></ListBox.ItemTemplate></ListBox>
+    </DockPanel>
+   </Border>
+   <Grid Grid.Column="2"><Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="250"/><ColumnDefinition Width="7"/><ColumnDefinition Width="*" MinWidth="300"/></Grid.ColumnDefinitions>
+    <Border BorderBrush="#DDE5DF" BorderThickness="1" CornerRadius="8" Background="#FAFCFB"><DockPanel>
+     <Border DockPanel.Dock="Top" BorderBrush="#E0E7E2" BorderThickness="0,0,0,1" Padding="14,11" Background="#F0F5F1"><Grid><TextBlock Text="MARKDOWN 源码" Foreground="#5C7163" FontSize="11" FontWeight="SemiBold"/><TextBlock x:Name="FileLabel" HorizontalAlignment="Right" Foreground="#7C8D80" FontSize="11" MaxWidth="260" TextTrimming="CharacterEllipsis"/></Grid></Border>
+     <TextBox x:Name="Editor" AutomationProperties.Name="Markdown 源码编辑器" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" Background="#FAFCFB" Foreground="#304A3B" Padding="18,17" FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI" FontSize="14" UndoLimit="500" TextChanged="Editor_TextChanged" SelectionChanged="Editor_SelectionChanged"/>
+    </DockPanel></Border>
+    <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Center" Background="Transparent"/>
+    <Border Grid.Column="2" BorderBrush="#DDE5DF" BorderThickness="1" CornerRadius="8" Background="White"><DockPanel>
+     <Border DockPanel.Dock="Top" BorderBrush="#E0E7E2" BorderThickness="0,0,0,1" Padding="14,11" Background="#F8FAF8"><Grid><TextBlock Text="阅读预览" Foreground="#5C7163" FontSize="11" FontWeight="SemiBold"/><TextBlock Text="● 实时同步" Foreground="#42937B" FontSize="10" HorizontalAlignment="Right"/></Grid></Border>
+     <wv:WebView2 x:Name="Preview" DefaultBackgroundColor="White"/>
+    </DockPanel></Border>
+   </Grid>
+  </Grid>
+  <Border Grid.Row="4" Background="#EAF0EB" BorderBrush="#DCE5DE" BorderThickness="0,1,0,0" Padding="18,0"><Grid>
+   <TextBlock x:Name="Status" Text="正在准备本地阅读环境…" Foreground="#5F7567" VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,0,230,0"/>
+   <TextBlock x:Name="CursorStatus" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#788A7C" FontSize="11"/>
+  </Grid></Border>
+ </Grid>
+</Window>
