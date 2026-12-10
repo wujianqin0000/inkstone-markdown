@@ -123,8 +123,9 @@ internal sealed class SetupForm:Form {
     internal SetupForm(string directory,bool register) {
         this.register=register;Text="安装墨阅 Markdown";ClientSize=new Size(610,350);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.FromArgb(245,247,245);
         Icon=Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
-        var title=new Label{Text="墨阅 Markdown",Font=new Font(Font.FontFamily,23,FontStyle.Bold),ForeColor=Color.FromArgb(25,63,52),AutoSize=true,Location=new Point(28,24)};Controls.Add(title);
-        Controls.Add(new Label{Text="阅读、编辑与导出 · "+BuildInfo.Version,AutoSize=true,ForeColor=Color.FromArgb(102,122,109),Location=new Point(31,75)});
+        using(var logoStream=Assembly.GetExecutingAssembly().GetManifestResourceStream("logo")){if(logoStream!=null)using(var logo=Image.FromStream(logoStream)){Controls.Add(new PictureBox{Image=new Bitmap(logo),SizeMode=PictureBoxSizeMode.Zoom,Location=new Point(24,22),Size=new Size(72,72)});}}
+        var title=new Label{Text="墨阅 Markdown",Font=new Font(Font.FontFamily,23,FontStyle.Bold),ForeColor=Color.FromArgb(25,63,52),AutoSize=true,Location=new Point(108,24)};Controls.Add(title);
+        Controls.Add(new Label{Text="阅读、编辑与导出 · "+BuildInfo.Version,AutoSize=true,ForeColor=Color.FromArgb(102,122,109),Location=new Point(111,75)});
         Controls.Add(new Label{Text="安装位置（为当前用户安装，无需管理员权限）",AutoSize=true,Location=new Point(30,119)});
         target=new TextBox{Text=directory,Location=new Point(30,148),Size=new Size(455,29)};Controls.Add(target);
         browse=new Button{Text="浏览…",Location=new Point(495,146),Size=new Size(85,30)};browse.Click+=delegate{using(var dialog=new FolderBrowserDialog{SelectedPath=target.Text,Description="选择墨阅安装文件夹"})if(dialog.ShowDialog(this)==DialogResult.OK)target.Text=Path.Combine(dialog.SelectedPath,"Inkstone");};Controls.Add(browse);

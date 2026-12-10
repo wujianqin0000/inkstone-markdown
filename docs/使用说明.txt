@@ -1,17 +1,19 @@
-墨阅 Markdown 1.0.2
+墨阅 Markdown 1.0.3
 
 安装
-运行 GitHub Releases 中的“Inkstone-1.0.2-Setup-x64.exe”，按提示安装。
-本地构建时安装包名为“墨阅Markdown-1.0.2-安装程序.exe”。
+运行 GitHub Releases 中的“Inkstone-1.0.3-Setup-x64.exe”，按提示安装。
+本地构建时安装包名为“墨阅Markdown-1.0.3-安装程序.exe”。
 默认仅为当前 Windows 用户安装，提供桌面和开始菜单快捷方式。
-安装包约 387 MiB，包含本地转换和离线运行所需组件。
+安装包约 390 MiB，包含本地转换和离线运行所需组件。
 
 打开文件
 点击“打开文件”或将 .md 文件拖进窗口。
 要双击 .md 打开墨阅：右键任意 .md → 打开方式 → 选择其他应用 → 墨阅 Markdown，并设为默认。
 
 编辑与保存
-左侧编辑 Markdown 源码，右侧实时预览；左边目录可跳转标题。
+默认是阅读模式，正文占满阅读区，左边目录可跳转标题。
+点击上方“编辑”或按 F2，切换到左侧源码、右侧实时预览；再次点击“阅读”或按 F2 返回阅读。
+模式切换保留未保存修改和撤销记录；新建文档直接进入编辑模式。
 Ctrl+S 保存；Ctrl+Shift+S 另存为；Ctrl+F 查找。
 Ctrl+Z 撤销；Ctrl+Y 重做；Ctrl++ / Ctrl+- 缩放。
 未保存的修改在打开另一文档或关闭窗口前会提醒。
@@ -36,7 +38,7 @@ Word 的分页、字体和间距可能与预览不同。
 
 更新
 “更新 → 检查更新”中可填写 HTTPS 更新清单地址。
-1.0.2 已内置官方 GitHub 更新源，无需手动填写。
+已内置官方 GitHub 更新源，无需手动填写。
 1.0.1 及更早版本可填写：https://github.com/wujianqin0000/inkstone-markdown/releases/latest/download/update.json
 找到新版后可下载并安装；程序核对版本和 SHA-256，失败时不会启动安装。
 也可直接运行新版安装包覆盖升级。

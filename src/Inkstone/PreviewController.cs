@@ -81,6 +81,12 @@ public sealed class PreviewController(WebView2 view) : IDisposable
         finally { renderLock.Release(); }
     }
     public Task ScrollToAsync(string id) => view.ExecuteScriptAsync("window.ink.scrollTo(" + JsonSerializer.Serialize(id) + ")");
+    public async Task<bool> FindAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var result = await view.ExecuteScriptAsync("window.find(" + JsonSerializer.Serialize(text) + ", false, false, true, false, false, false)");
+        return result == "true";
+    }
     public async Task SavePdfAsync(string destination, bool landscape)
     {
         var style = "@page{size:A4 " + (landscape ? "landscape" : "portrait") + ";margin:18mm 16mm}@media print{.diagram svg,img{max-height:" + (landscape ? "140mm" : "230mm") + ";object-fit:contain}}";

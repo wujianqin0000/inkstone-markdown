@@ -1,16 +1,19 @@
 # 墨阅 Markdown
 
+<img src="assets/brand/inkstone-logo.png" width="112" alt="墨阅 Logo" />
+
 面向 Windows 10/11 x64 的本地 Markdown 阅读、编辑与导出工具。支持源码与实时预览、数学公式、Mermaid，以及 HTML、PDF、可编辑 Word 导出。
 
 [下载安装包](https://github.com/wujianqin0000/inkstone-markdown/releases/latest) · [全部版本](https://github.com/wujianqin0000/inkstone-markdown/releases) · [使用说明](docs/使用说明.txt)
 
 ## 安装和使用
 
-从 Releases 下载并运行 `Inkstone-1.0.2-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.2-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。完整安装包约 387 MiB，包含 .NET 运行时、Pandoc 和微软 WebView2 离线安装程序；已有 WebView2 时会跳过该组件安装。
+从 Releases 下载并运行 `Inkstone-1.0.3-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.3-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。完整安装包约 390 MiB，包含 .NET 运行时、Pandoc 和微软 WebView2 离线安装程序；已有 WebView2 时会跳过该组件安装。
 
 安装完成后，可右键 `.md` 文件，选择“打开方式”并将“墨阅 Markdown”设为默认程序。也可以在软件中打开文件或拖入文件。
 
-- 左侧修改源码，右侧自动更新预览。目录栏可跳转到标题。
+- 默认以阅读模式打开，正文占满阅读区。点击上方“编辑”或按 `F2`，切换到左侧源码、右侧预览；新建文档直接进入编辑模式。
+- 切回阅读模式时保留未保存的修改和撤销记录。阅读模式可查找正文，编辑模式查找源码；目录栏可跳转标题。
 - `Ctrl+S` 保存，`Ctrl+Shift+S` 另存为；支持撤销、重做、查找、缩放和未保存提醒。
 - HTML 为单个文件，已获取的图片、公式字体及流程图均嵌入文件，可离线分享。
 - PDF 默认 A4，可选横向或纵向，适配代码换行、表格和图片。
@@ -34,7 +37,7 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 开发环境需要 Windows x64、.NET SDK 10.0.301、Node.js 24 和 PowerShell 7。终端用户不需要这些开发工具，也不需要安装 Pandoc、Node.js 或 Microsoft Word。
 
 ```powershell
-pwsh -File scripts/build.ps1 -Version 1.0.2
+pwsh -File scripts/build.ps1 -Version 1.0.3
 ```
 
 脚本根据 `package-lock.json` 安装前端依赖，下载固定版本 Pandoc、NuGet 依赖和微软 WebView2 离线运行环境，再构建独立运行的应用及安装程序。Pandoc 校验值和 WebView2 数字签名在构建时检查。`dist/build-receipt.json` 记录安装包的 SHA-256。
@@ -52,7 +55,7 @@ node scripts/dotnet.mjs run --project tests/Inkstone.Checks/Inkstone.Checks.cspr
 
 应用集成验证使用 `scripts/verify-app.mjs`；安装升级验证使用 `scripts/verify-installer.mjs`。安装升级验证只写入项目的隔离目录，并通过 `--no-register` 禁用系统文件关联与快捷方式。`--verify` 是验收入口，完成后自动退出，正常使用不需要这些参数。
 
-测试证据与未覆盖环境见 [验收记录](docs/验收记录.md)。
+阅读/编辑模式的实际窗口验证使用 `node scripts/verify-modes.mjs artifacts/ModePreview/Inkstone.exe`。测试证据与未覆盖环境见 [验收记录](docs/验收记录.md)。
 
 ## 项目结构
 

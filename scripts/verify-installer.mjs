@@ -4,7 +4,7 @@ import path from 'node:path';
 const root=path.resolve('artifacts/installer-check-'+Date.now());const target=path.join(root,'安装 程序');const profile=path.join(root,'profile');await mkdir(root,{recursive:true});await mkdir(profile,{recursive:true});
 const checks=[];const assert=(v,s)=>{if(!v)throw Error(s);checks.push(s);console.log('PASS',s)};
 function run(exe,args,extra={}){return new Promise((resolve,reject)=>{const child=spawn(exe,args,{windowsHide:!exe.endsWith('Inkstone.exe'),env:{...process.env,...extra},stdio:'inherit'});const timer=setTimeout(()=>{child.kill();reject(Error('Process timeout'))},180000);child.on('error',reject);child.on('exit',code=>{clearTimeout(timer);resolve(code)})});}
-const oldVersion=process.argv[2]||'1.0.1',newVersion=process.argv[3]||'1.0.2';
+const oldVersion=process.argv[2]||'1.0.2',newVersion=process.argv[3]||'1.0.3';
 let old=path.resolve(`dist/墨阅Markdown-${oldVersion}-安装程序.exe`);try{await access(old)}catch{old=path.resolve(`artifacts/installer-baseline/墨阅Markdown-${oldVersion}-安装程序.exe`)}
 const latest=path.resolve(`dist/墨阅Markdown-${newVersion}-安装程序.exe`);
 assert(await run(old,['--silent','--no-register','--target',target])===0,'initial isolated installation');

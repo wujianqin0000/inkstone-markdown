@@ -23,16 +23,45 @@ public partial class MainWindow : Window
     private string savedText = "", newline = "\n";
     private Encoding encoding = new UTF8Encoding(false);
     private bool initialized, busy, closingApproved;
+    private bool editing, changingMode;
+    private GridLength editColumnWidth = new(1, GridUnitType.Star);
     private double zoom = 1;
 
     public MainWindow(string[] args)
     {
-        this.args = args; InitializeComponent();
-        if (args.Contains("--verify")) ShowActivated = false;
+        this.args = args; InitializeComponent(); SetEditingMode(false, false);
+        if (args.Contains("--verify") || args.Contains("--verify-modes")) ShowActivated = false;
         debounce.Tick += async (_, _) => { debounce.Stop(); if (!busy) await RefreshPreviewAsync(); };
         PreviewKeyDown += HandleShortcuts;
     }
     private bool Dirty => Editor.Text != savedText;
+    private void SetEditingMode(bool value, bool focus = true)
+    {
+        if (changingMode || SourcePane is null || Editor is null) return;
+        changingMode = true;
+        try
+        {
+            if (editing && !value) editColumnWidth = SourceColumn.Width;
+            editing = value;
+            SourcePane.Visibility = SourceSplitter.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            SourceColumn.MinWidth = value ? 250 : 0;
+            SourceColumn.Width = value ? editColumnWidth : new GridLength(0);
+            SplitColumn.Width = new GridLength(value ? 7 : 0);
+            Editor.IsReadOnly = !value || busy;
+            UndoMenu.IsEnabled = RedoMenu.IsEnabled = value && !busy;
+            ReadModeButton.IsChecked = !value; EditModeButton.IsChecked = value;
+            PreviewModeLabel.Text = value ? "阅读预览" : "阅读模式";
+            PreviewHint.Text = value ? "● 实时同步" : "只读 · 点击“编辑”修改";
+            UpdateCursor();
+            if (focus && initialized) { if (value) Editor.Focus(); else Preview.Focus(); }
+        }
+        finally { changingMode = false; }
+    }
+    private void Mode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!busy) SetEditingMode(ReferenceEquals(sender, EditModeButton));
+    }
+    private void ToggleMode_Click(object sender, RoutedEventArgs e) { if (!busy) SetEditingMode(!editing); }
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         try
@@ -40,15 +69,16 @@ public partial class MainWindow : Window
             preview = new(Preview); preview.LinkClicked += OpenLink;
             await preview.InitializeAsync(); exporter = new(); initialized = true;
             if (args.Contains("--verify")) { await VerifyAsync(); return; }
+            if (args.Contains("--verify-modes")) { await VerifyModesAsync(); return; }
             var input = args.FirstOrDefault(s => !s.StartsWith("--"));
             if (input is not null && File.Exists(input)) await LoadFileAsync(Path.GetFullPath(input));
             else await LoadWelcomeAsync();
-            Editor.Focus();
+            Preview.Focus();
         }
         catch (Exception ex)
         {
             Status.Text = "初始化未完成";
-            if (args.Contains("--verify")) { WriteVerificationError(ex); closingApproved = true; Application.Current.Shutdown(1); }
+            if (args.Contains("--verify") || args.Contains("--verify-modes")) { WriteVerificationError(ex); closingApproved = true; Application.Current.Shutdown(1); }
             else MessageBox.Show(this, "无法准备阅读环境：" + ex.Message + "\n\n请确认已安装 Microsoft Edge WebView2 Runtime，或重新运行安装程序。", "墨阅 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -57,14 +87,14 @@ public partial class MainWindow : Window
         var path = Path.Combine(AppContext.BaseDirectory, "Samples", "欢迎使用.md");
         filePath = null; baseDirectory = Path.GetDirectoryName(path)!; encoding = new UTF8Encoding(false); newline = "\n";
         Editor.Text = File.Exists(path) ? await File.ReadAllTextAsync(path) : "# 欢迎使用墨阅\n\n打开或拖入一个 Markdown 文件，开始阅读与编辑。";
-        savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = default; UpdateTitle(); await RefreshPreviewAsync();
+        savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = default; SetEditingMode(false); UpdateTitle(); await RefreshPreviewAsync();
     }
     private async Task LoadFileAsync(string path)
     {
         var info = new FileInfo(path); if (info.Length > 32 * 1024 * 1024) throw new IOException("文档超过 32 MB，请拆分后打开。");
         var doc = await DocumentFiles.ReadAsync(path);
         filePath = path; baseDirectory = Path.GetDirectoryName(path)!; encoding = doc.Encoding; newline = doc.Text.Contains("\r\n") ? "\r\n" : "\n";
-        Editor.Text = doc.Text; savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); UpdateTitle(); await RefreshPreviewAsync();
+        Editor.Text = doc.Text; savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); SetEditingMode(false); UpdateTitle(); await RefreshPreviewAsync();
     }
     private void UpdateTitle()
     {
@@ -95,6 +125,7 @@ public partial class MainWindow : Window
     private void UpdateCursor()
     {
         if (CursorStatus is null) return;
+        if (!editing) { CursorStatus.Text = $"{Editor.Text.Length:N0} 字符   阅读模式   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}"; return; }
         var line = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (line < 0) line = 0;
         var start = Editor.GetCharacterIndexFromLineIndex(line); if (start < 0) start = 0;
         CursorStatus.Text = $"{Editor.Text.Length:N0} 字符   行 {line + 1} : {Editor.CaretIndex - start + 1}   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}";
@@ -124,10 +155,10 @@ public partial class MainWindow : Window
     private async Task RunAsync(Func<Task> action)
     {
         if (busy || !initialized) return;
-        busy = true; debounce.Stop(); ExportButtons.IsEnabled = false; Editor.IsReadOnly = true;
+        busy = true; debounce.Stop(); ExportButtons.IsEnabled = ModeControls.IsEnabled = false; UndoMenu.IsEnabled = RedoMenu.IsEnabled = false; Editor.IsReadOnly = true;
         try { await action(); }
         catch (Exception ex) { Status.Text = "操作未完成"; MessageBox.Show(this, ex.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Error); }
-        finally { busy = false; ExportButtons.IsEnabled = true; Editor.IsReadOnly = false; UpdateCursor(); }
+        finally { busy = false; ExportButtons.IsEnabled = ModeControls.IsEnabled = true; Editor.IsReadOnly = !editing; UndoMenu.IsEnabled = RedoMenu.IsEnabled = editing; UpdateCursor(); }
     }
     private async void Open_Click(object sender, RoutedEventArgs e)
     {
@@ -139,7 +170,7 @@ public partial class MainWindow : Window
     private async void New_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => {
         if (!await ConfirmUnsavedAsync()) return;
         filePath = null; baseDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments); encoding = new UTF8Encoding(false); newline = "\n"; loadedWriteTimeUtc = default;
-        Editor.Text = ""; savedText = ""; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; UpdateTitle(); await RefreshPreviewAsync(); Editor.Focus();
+        Editor.Text = ""; savedText = ""; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; SetEditingMode(true); UpdateTitle(); await RefreshPreviewAsync(); Editor.Focus();
     });
     private async void Save_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(false); });
     private async void SaveAs_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(true); });
@@ -176,16 +207,21 @@ public partial class MainWindow : Window
     {
         if (Outline.SelectedItem is not Heading item || preview is null) return;
         await preview.ScrollToAsync(item.Id);
+        if (!editing) return;
         // Source lines are logical lines, independent of the editor's visual wrapping.
         var lines = Editor.Text.Split('\n'); var index = lines.Take(item.Line - 1).Sum(s => s.Length + 1);
         Editor.CaretIndex = Math.Min(index, Editor.Text.Length); var visualLine = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (visualLine >= 0) Editor.ScrollToLine(visualLine);
     }
     private void Find_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Visible; FindText.Focus(); FindText.SelectAll(); }
-    private void CloseFind_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Collapsed; Editor.Focus(); }
+    private void CloseFind_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Collapsed; if (editing) Editor.Focus(); else Preview.Focus(); }
     private void FindText_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) FindNext_Click(sender, e); if (e.Key == Key.Escape) CloseFind_Click(sender, e); }
-    private void FindNext_Click(object sender, RoutedEventArgs e)
+    private async void FindNext_Click(object sender, RoutedEventArgs e)
     {
         var query = FindText.Text; if (query.Length == 0) return;
+        if (!editing && preview is not null)
+        {
+            var found = await preview.FindAsync(query); Status.Text = found ? "已定位：“" + query + "”" : "未找到：“" + query + "”"; return;
+        }
         var start = Math.Min(Editor.SelectionStart + Editor.SelectionLength, Editor.Text.Length);
         var index = Editor.Text.IndexOf(query, start, StringComparison.CurrentCultureIgnoreCase); if (index < 0) index = Editor.Text.IndexOf(query, StringComparison.CurrentCultureIgnoreCase);
         if (index < 0) { Status.Text = "未找到：“" + query + "”"; return; }
@@ -204,6 +240,7 @@ public partial class MainWindow : Window
     }
     private void HandleShortcuts(object sender, KeyEventArgs e)
     {
+        if (!busy && e.Key == Key.F2 && Keyboard.Modifiers == ModifierKeys.None) { SetEditingMode(!editing); e.Handled = true; return; }
         if ((Keyboard.Modifiers & ModifierKeys.Control) == 0 || busy) return;
         if (e.Key == Key.N) New_Click(sender, e);
         else if (e.Key == Key.O) Open_Click(sender, e);
@@ -250,6 +287,32 @@ public partial class MainWindow : Window
         var report = new { status = word.Warnings.Length == 0 ? "passed" : "warnings", input, imageCount = snapshot.Images.Length, diagramCount = snapshot.Diagrams.Count(d => d.Png is not null), headingCount = snapshot.Headings.Length, warnings = word.Warnings, roundtrip = true };
         await File.WriteAllTextAsync(Path.Combine(output, "report.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
         closingApproved = true; Application.Current.Shutdown(word.Warnings.Length == 0 ? 0 : 2);
+    }
+    private async Task VerifyModesAsync()
+    {
+        var output = Path.GetFullPath(VerificationOutput); Directory.CreateDirectory(output);
+        var checks = new List<string>();
+        void Check(bool value, string label) { if (!value) throw new IOException(label); checks.Add(label); }
+        await LoadWelcomeAsync(); DocumentLayout.UpdateLayout();
+        Check(!editing && ReadModeButton.IsChecked == true && SourcePane.Visibility == Visibility.Collapsed && Editor.IsReadOnly && SourceColumn.ActualWidth == 0, "startup defaults to full-width read-only mode");
+        Check(await preview!.FindAsync("快捷键"), "reading-mode find locates rendered text");
+        EditModeButton.IsChecked = true; DocumentLayout.UpdateLayout();
+        Check(editing && SourcePane.IsVisible && SourceColumn.ActualWidth >= 250 && !Editor.IsReadOnly, "edit selector reveals editable source and preview");
+        var original = Editor.Text; Editor.AppendText("\n模式切换保留修改测试");
+        Check(Dirty, "editing marks the document as modified");
+        ReadModeButton.IsChecked = true;
+        Check(!editing && Editor.IsReadOnly && Editor.Text.EndsWith("模式切换保留修改测试") && Dirty, "returning to reading preserves unsaved edits");
+        await RefreshPreviewAsync();
+        Check(await preview.FindAsync("模式切换保留修改测试"), "reading displays the current unsaved content");
+        EditModeButton.IsChecked = true; Editor.Undo();
+        Check(Editor.Text == original && !Dirty, "undo history survives mode switches");
+        await LoadFileAsync(Path.Combine(AppContext.BaseDirectory, "Samples", "综合验收.md"));
+        Check(!editing && Editor.IsReadOnly, "opening a document resets to reading mode");
+        await RunAsync(() => Task.CompletedTask);
+        Check(!editing && Editor.IsReadOnly && ModeControls.IsEnabled, "finishing file operations preserves read-only mode");
+        await preview.CaptureAsync(Path.Combine(output, "reading-preview.png"));
+        await File.WriteAllTextAsync(Path.Combine(output, "mode-report.json"), JsonSerializer.Serialize(new { status = "passed", checks }, new JsonSerializerOptions { WriteIndented = true }));
+        closingApproved = true; Application.Current.Shutdown(0);
     }
     private void WriteVerificationError(Exception ex)
     {
