@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://wujianqin0000.github.io/inkstone-markdown/sitemap.xml

@@ -1,0 +1,68 @@
+(() => {
+  'use strict';
+  const repo = 'wujianqin0000/inkstone-markdown';
+  const releasePage = `https://github.com/${repo}/releases/latest`;
+  const demo = document.querySelector('.app-window');
+  document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => {
+    const edit = button.dataset.mode === 'edit';
+    demo.dataset.demoMode = edit ? 'edit' : 'read';
+    document.querySelector('.demo-source').hidden = !edit;
+    document.querySelector('[data-mode-label]').textContent = edit ? '编辑模式 · 实时预览' : '阅读模式';
+    document.querySelectorAll('[data-mode]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  }));
+
+  const formats = {
+    html: {title:'单个文件，轻松分享', description:'样式、已获取的图片、数学公式字体与流程图嵌入一个 HTML 文件。离开源文件夹，也能在浏览器中离线阅读。', note:'适合分享笔记、归档网页和跨设备阅读。', type:'HTML', paper:'让文字，\n自由抵达。', bottom:'一个文件，完整表达。'},
+    pdf: {title:'固定版式的 PDF', description:'导出时选择 A4 纵向或横向，保留正文、公式、图片与图表。让文档以稳定的版式，抵达每一位读者。', note:'适合打印、正式交付与长期归档。', type:'PDF', paper:'把此刻，\n好好留存。', bottom:'固定版式，从容分享。'},
+    word: {title:'方便继续编辑的 Word', description:'正文、标题、表格和支持的数学公式保留为可编辑内容。流程图以图片保留，方便排版与分享。', note:'不需要预先安装 Microsoft Word 即可导出。', type:'DOCX', paper:'让想法，\n继续生长。', bottom:'可编辑，才有更多可能。'}
+  };
+  const tabs = [...document.querySelectorAll('[data-format]')];
+  function selectFormat(button, focus = false) {
+    const value = formats[button.dataset.format];
+    tabs.forEach(tab => { tab.setAttribute('aria-selected', String(tab === button)); tab.tabIndex = tab === button ? 0 : -1; });
+    document.querySelector('#format-panel').setAttribute('aria-labelledby', button.id);
+    document.querySelector('[data-format-title]').textContent = value.title;
+    document.querySelector('[data-format-description]').textContent = value.description;
+    document.querySelector('[data-format-note]').textContent = value.note;
+    document.querySelector('[data-paper-type]').textContent = value.type;
+    document.querySelector('[data-paper-title]').textContent = value.paper;
+    document.querySelector('[data-paper-bottom]').textContent = value.bottom;
+    if (focus) button.focus();
+  }
+  tabs.forEach((button, index) => {
+    button.addEventListener('click', () => selectFormat(button));
+    button.addEventListener('keydown', event => {
+      let next;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+      if (event.key === 'Home') next = 0;
+      if (event.key === 'End') next = tabs.length - 1;
+      if (next === undefined) return;
+      event.preventDefault(); selectFormat(tabs[next], true);
+    });
+  });
+
+  // The stable release-page link remains usable without JS, on timeout or rate limiting.
+  async function loadRelease() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {signal:controller.signal, headers:{Accept:'application/vnd.github+json'}});
+      if (!response.ok) throw new Error('Release information unavailable');
+      const release = await response.json();
+      const tag = /^v?\d+\.\d+\.\d+$/.test(release.tag_name) ? release.tag_name : null;
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const installer = tag && assets.find(asset => asset.name === `Inkstone-${tag.replace(/^v/, '')}-Setup-x64.exe`);
+      const url = installer && new URL(installer.browser_download_url);
+      const expectedPath = tag && `/` + repo + `/releases/download/${tag}/`;
+      if (release.draft || release.prerelease || !tag || !url || url.origin !== 'https://github.com' || !url.pathname.startsWith(expectedPath) || url.search || url.hash || url.username || url.password || !Number.isSafeInteger(installer.size) || installer.size <= 0) throw new Error('Unexpected release information');
+      document.querySelectorAll('[data-download]').forEach(link => {link.href = url.href; link.setAttribute('aria-label', `下载墨阅 ${tag} Windows x64 安装包`);});
+      document.querySelectorAll('[data-release-version]').forEach(item => item.textContent = tag.startsWith('v') ? tag : 'v' + tag);
+      document.querySelector('[data-release-size]').textContent = `${(installer.size / 1024 / 1024).toFixed(1)} MiB · 完整离线包`;
+    } catch {
+      document.querySelectorAll('[data-download]').forEach(link => link.href = releasePage);
+      document.querySelector('[data-release-status]').textContent = '点击下载进入 GitHub 最新版本页，选择 Setup-x64.exe 安装包。';
+    } finally { clearTimeout(timer); }
+  }
+  loadRelease();
+})();

@@ -4,7 +4,7 @@
 
 面向 Windows 10/11 x64 的本地 Markdown 阅读、编辑与导出工具。支持源码与实时预览、数学公式、Mermaid，以及 HTML、PDF、可编辑 Word 导出。
 
-[下载安装包](https://github.com/wujianqin0000/inkstone-markdown/releases/latest) · [全部版本](https://github.com/wujianqin0000/inkstone-markdown/releases) · [使用说明](docs/使用说明.txt)
+[软件下载官网](https://wujianqin0000.github.io/inkstone-markdown/) · [下载安装包](https://github.com/wujianqin0000/inkstone-markdown/releases/latest) · [全部版本](https://github.com/wujianqin0000/inkstone-markdown/releases) · [使用说明](docs/使用说明.txt)
 
 ## 安装和使用
 
@@ -55,6 +55,8 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 发布新版的步骤和清单格式见 [更新发布说明](docs/更新发布说明.md)。
 
 ## 从源码构建
+
+下载官网为 `docs/index.html`、`docs/site.css`、`docs/site.js` 和 `docs/site-assets`，通过 GitHub Pages 从 `main` 分支的 `/docs` 发布，无前端构建依赖。页面会读取 GitHub 最新正式版本的安装包信息；接口不可用时保留最新 Release 页面入口。维护方式见 [官网发布说明](docs/官网发布说明.md)。官网修改不递增应用版本号，也不创建软件 Release。
 
 开发环境需要 Windows x64、.NET SDK 10.0.301、Node.js 24 和 PowerShell 7。终端用户不需要这些开发工具，也不需要安装 Pandoc、Node.js 或 Microsoft Word。
 
