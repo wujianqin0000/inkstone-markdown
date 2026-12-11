@@ -6,6 +6,7 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Contains("--runtime-probe")) { Shutdown(0); return; }
         base.OnStartup(e);
         DispatcherUnhandledException += (_, a) => {
             try { Directory.CreateDirectory(Paths.UserData); File.AppendAllText(Path.Combine(Paths.UserData, "error.log"), $"{DateTime.Now:O} {a.Exception}\n"); } catch { }

@@ -8,12 +8,22 @@
 
 ## 安装和使用
 
-从 Releases 下载并运行 `Inkstone-1.0.3-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.3-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。完整安装包约 390 MiB，包含 .NET 运行时、Pandoc 和微软 WebView2 离线安装程序；已有 WebView2 时会跳过该组件安装。
+从 Releases 下载并运行 `Inkstone-1.0.4-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.4-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。包含 .NET 运行时、Pandoc 和微软 WebView2 完整离线安装程序；已有 WebView2 时会跳过该组件安装。安装过程不下载缺少的依赖。
+
+1.0.4 采用 7z/LZMA2 固实压缩，并优化运行库部署及 Word 组件：
+
+- 优先复用已有兼容的 Windows x64 .NET 10 桌面运行库；缺失时使用安装包内完整、未裁剪的离线运行库，无需联网或开发工具。
+- 共享模式保留一份经过 SHA-256 校验的离线备用压缩包。若共享环境之后缺失，启动器可自动恢复私人运行库；解压后删除重复压缩包，卸载时清除程序自己部署的组件。
+- Pandoc 仍为 3.14，使用标准 LLVM 工具移除调试符号，约 229.8 MiB 降至 169.2 MiB；不替换转换引擎，并验证运行代码、数据和资源不变。
+- 实测安装目录从约 376.1 MiB 降至共享模式约 224.7 MiB，含完整离线备用包；缺少兼容运行库时约 348.2 MiB。以上不含系统共享 WebView2、已有系统运行库、文档和浏览器数据缓存。
+
+完整离线安装包约 350.4 MiB；实际字节数与 SHA-256 见 `dist/build-receipt.json`。完整离线 WebView2 本身约 281 MiB，因此当前完整离线方案无法控制在 50 MB 左右。旧版 1.0.3 约 387.5 MiB。常规升级优先使用约数 MB 的增量包，不重复下载完整安装程序。
 
 安装完成后，可右键 `.md` 文件，选择“打开方式”并将“墨阅 Markdown”设为默认程序。也可以在软件中打开文件或拖入文件。
 
 - 默认以阅读模式打开，正文占满阅读区。点击上方“编辑”或按 `F2`，切换到左侧源码、右侧预览；新建文档直接进入编辑模式。
 - 切回阅读模式时保留未保存的修改和撤销记录。阅读模式可查找正文，编辑模式查找源码；目录栏可跳转标题。
+- 1.0.4 支持源码与预览双向滚动，按段落和逻辑行定位；大文档在后台解析，连续输入只更新最新内容，复用未改变的段落和图表。
 - `Ctrl+S` 保存，`Ctrl+Shift+S` 另存为；支持撤销、重做、查找、缩放和未保存提醒。
 - HTML 为单个文件，已获取的图片、公式字体及流程图均嵌入文件，可离线分享。
 - PDF 默认 A4，可选横向或纵向，适配代码换行、表格和图片。
@@ -24,7 +34,13 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 
 ## 更新
 
-使用“更新 → 检查更新”，默认从本仓库的最新 Release 检查版本、下载校验并启动安装。也可保存自定义 HTTPS 更新清单地址；既有设置会保留。校验失败、无效清单和版本降级均会被阻止。更新前提示保存文档，覆盖安装保留个人文档和设置。
+1.0.4 起在启动后后台检查更新：只在有新版时显示提示条，无网络或没有新版时不打扰阅读。1.0.2/1.0.3 首次需在“更新 → 检查更新”中再点击“检查更新”，或下载完整安装包升级到 1.0.4；之后才能获得启动通知和增量更新。日常修改保持当前版本号，只有用户明确要求发布时才递增并上传。
+
+有匹配的增量包时，点击“下载并重启更新”，只下载变更文件并在保存确认后自动重启墨阅，重新打开当前文件。兼容小包支持跳过中间版本；运行库或 Word 转换组件改变、安装目录缺少更新状态时使用完整更新。更新失败会恢复旧程序，更新中断后下次启动会先恢复。文档、设置和修改过的示例保留。
+
+升级后的启动阶段会清理已安装版本的完整包、增量包和更新辅助文件；待安装的新版本、设置及额外文件会保留，正在使用的文件留待下次清理。
+
+使用“更新 → 检查更新”，默认从本仓库的最新 Release 检查版本、下载校验并执行更新。也可保存自定义 HTTPS 更新清单地址；既有设置会保留。校验失败、无效清单和版本降级均会被阻止。更新前提示保存文档，覆盖安装保留个人文档和设置。
 
 官方更新清单：`https://github.com/wujianqin0000/inkstone-markdown/releases/latest/download/update.json`。1.0.1 及更早的本地版本可手动填入该地址，或直接运行新版安装包升级。
 
@@ -36,11 +52,13 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 
 开发环境需要 Windows x64、.NET SDK 10.0.301、Node.js 24 和 PowerShell 7。终端用户不需要这些开发工具，也不需要安装 Pandoc、Node.js 或 Microsoft Word。
 
+为兼容尚未安装 CET 补丁的原版 Windows 10，应用采用微软提供的 [`CETCompat=false` 构建选项](https://learn.microsoft.com/en-us/dotnet/core/compatibility/interop/9.0/cet-support)。此选项让墨阅的 .NET AppHost 不启用 CET 硬件影子栈保护，适用于完整离线部署的旧系统；Windows 系统防护策略和安装包内完整 .NET 运行库均未改动。具体补测系统及结果见验收记录。
+
 ```powershell
-pwsh -File scripts/build.ps1 -Version 1.0.3
+pwsh -File scripts/build.ps1 -Version 1.0.4
 ```
 
-脚本根据 `package-lock.json` 安装前端依赖，下载固定版本 Pandoc、NuGet 依赖和微软 WebView2 离线运行环境，再构建独立运行的应用及安装程序。Pandoc 校验值和 WebView2 数字签名在构建时检查。`dist/build-receipt.json` 记录安装包的 SHA-256。
+脚本根据 `package-lock.json` 安装前端依赖，准备固定版本 Pandoc、NuGet 依赖、便携 7-Zip/LLVM 构建工具和微软 WebView2 离线运行环境，再构建应用与完整离线安装程序。开发 SDK 需包含固定的 .NET 10.0.9 桌面运行库，以制作完整备用包。Pandoc、7-Zip 和 LLVM 校验值、WebView2 数字签名在构建时检查。`dist/build-receipt.json` 记录安装包的 SHA-256。联网发生在开发机准备依赖时，用户安装时不需要联网。
 
 已准备好依赖时，可以只运行 `scripts/package.ps1`。安装程序和卸载程序由 Windows 自带的 .NET Framework 编译器构建，采用当前用户安装，不强行修改 Windows 的默认文件打开设置。
 
@@ -55,6 +73,10 @@ node scripts/dotnet.mjs run --project tests/Inkstone.Checks/Inkstone.Checks.cspr
 
 应用集成验证使用 `scripts/verify-app.mjs`；安装升级验证使用 `scripts/verify-installer.mjs`。安装升级验证只写入项目的隔离目录，并通过 `--no-register` 禁用系统文件关联与快捷方式。`--verify` 是验收入口，完成后自动退出，正常使用不需要这些参数。
 
+`pwsh -File scripts/verify-offline-package.ps1` 核对完整离线运行环境、内嵌解压器、压缩负载及安装包校验值。`scripts/verify-runtime-sharing.mjs` 验证共享、离线恢复、旧部署迁移和卸载；`scripts/verify-runtime-ui.mjs` 验证错误运行库、损坏备用包、只读元数据和实际窗口功能。
+
+`scripts/verify-pandoc-equivalence.mjs` 对比原版与去符号组件的能力、Markdown AST、转换诊断；`scripts/compare-export-equivalence.py` 对照 HTML、Word 包内容及 PDF 页面像素。Word 仅忽略创建/修改时间和临时导出目录前缀，文档内容、样式、公式与媒体均比较。完整证据见 [验收记录](docs/验收记录.md)。
+
 阅读/编辑模式的实际窗口验证使用 `node scripts/verify-modes.mjs artifacts/ModePreview/Inkstone.exe`。测试证据与未覆盖环境见 [验收记录](docs/验收记录.md)。
 
 ## 项目结构
@@ -68,4 +90,6 @@ node scripts/dotnet.mjs run --project tests/Inkstone.Checks/Inkstone.Checks.cspr
 | `samples` | 使用说明、综合验收及异常提示样例 |
 | `tests` | 保存、图片和更新服务的集成检查 |
 
-第三方组件及许可见 `THIRD-PARTY-NOTICES.txt` 和安装目录 `Web/third-party-licenses.txt`。Pandoc 为独立可执行文件，随附版权声明及对应源代码链接。
+第三方组件及许可见 `THIRD-PARTY-NOTICES.txt` 和安装目录 `Web/third-party-licenses.txt`。Pandoc 为独立可执行文件，随附版权声明、去符号复现说明及对应源代码链接。
+
+增量更新验收：`node scripts/verify-incremental.mjs` 在项目内临时安装目录验证实际替换、自动重启、共享/私人运行库、篡改包拒绝、失败回滚和模拟中断恢复，不修改用户安装。`pwsh -File scripts/verify-editor.ps1` 验证大文档与窗口/导出行为。

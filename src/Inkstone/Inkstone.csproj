@@ -7,17 +7,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Inkstone</AssemblyName>
     <RootNamespace>Inkstone</RootNamespace>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <ApplicationIcon>../../assets/brand/inkstone.ico</ApplicationIcon>
     <PublishTrimmed>false</PublishTrimmed>
+    <!-- Original offline Windows 10 images can lack the CET updates required by .NET 9+. -->
+    <CETCompat>false</CETCompat>
     <DebugType>none</DebugType>
+    <PandocDirectory Condition="'$(PandocDirectory)' == ''">../../tools/pandoc</PandocDirectory>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="../../assets/brand/inkstone-logo-256.png" Link="Assets/inkstone-logo.png" />
     <Resource Include="../../assets/brand/inkstone.ico" Link="Assets/inkstone.ico" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <Content Include="Web/**" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../../tools/pandoc/**" Link="Tools/pandoc/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(PandocDirectory)/**" Exclude="$(PandocDirectory)/receipt.json" Link="Tools/pandoc/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../samples/**" Link="Samples/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

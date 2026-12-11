@@ -27,9 +27,14 @@
    <MenuItem Header="更新"><MenuItem Header="检查更新…" Click="Update_Click"/></MenuItem>
    <MenuItem Header="帮助"><MenuItem Header="打开示例与使用说明" Click="Help_Click"/><MenuItem Header="查看当前文档提示" Click="Warnings_Click"/><MenuItem Header="关于墨阅" Click="About_Click"/></MenuItem>
   </Menu>
-  <Border x:Name="FindPanel" Grid.Row="2" Visibility="Collapsed" Background="#EAF2EC" Padding="18,8">
+  <StackPanel Grid.Row="2">
+   <Border x:Name="UpdateBanner" Visibility="Collapsed" Background="#E3F2EB" BorderBrush="#C6E1D3" BorderThickness="0,1" Padding="18,8">
+    <DockPanel LastChildFill="True"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="查看更新" Click="Update_Click" Background="#147D70" Foreground="White" BorderBrush="#147D70"/><Button Content="稍后" Click="DismissUpdate_Click" Margin="8,0,0,0"/></StackPanel><TextBlock x:Name="UpdateNotice" VerticalAlignment="Center" Foreground="#176550" TextWrapping="Wrap" Margin="0,0,14,0"/></DockPanel>
+   </Border>
+  <Border x:Name="FindPanel" Visibility="Collapsed" Background="#EAF2EC" Padding="18,8">
    <StackPanel Orientation="Horizontal"><TextBlock Text="查找" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBox x:Name="FindText" Width="260" Padding="7,5" KeyDown="FindText_KeyDown"/><Button Content="下一个" Click="FindNext_Click" Margin="10,0,4,0"/><Button Content="关闭" Click="CloseFind_Click"/></StackPanel>
   </Border>
+  </StackPanel>
   <Grid Grid.Row="3" Margin="12,5,12,10">
    <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <Border Background="#EEF2EE" CornerRadius="8" BorderBrush="#DDE5DF" BorderThickness="1" Margin="0,0,8,0">

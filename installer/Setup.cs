@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -44,7 +43,7 @@ internal static class Setup {
         var existing=Path.Combine(target,"Inkstone.exe");
         if(File.Exists(existing)) {
             var old=FileVersionInfo.GetVersionInfo(existing).FileVersion; Version version;
-            if(Version.TryParse(old,out version) && version>Version.Parse(BuildInfo.Version)) throw new IOException("已安装的版本更新，已阻止降级安装。");
+            if(Version.TryParse(old,out version) && version>Version.Parse(BuildInfo.Version+".0")) throw new IOException("已安装的版本更新，已阻止降级安装。");
             var deadline=DateTime.UtcNow.AddSeconds(12);
             while(true) { try { using(var file=File.Open(existing,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){} break; } catch(IOException) { if(DateTime.UtcNow>deadline)throw new IOException("请先保存文档并关闭所有墨阅窗口，然后重试安装。"); Thread.Sleep(300); } }
         }
@@ -64,30 +63,70 @@ internal static class Setup {
         var hashFile=Path.Combine(target,".inkstone-hashes.txt");
         if(upgrading&&File.Exists(hashFile))foreach(var line in File.ReadAllLines(hashFile)){var parts=line.Split('|');if(parts.Length==2)hashes[parts[0]]=parts[1];}
         var installed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if(ValidMarker(target) && File.Exists(Path.Combine(target,Manifest))) foreach(var line in File.ReadAllLines(Path.Combine(target,Manifest)))installed.Add(line);
-        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)) {
+        var previous=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(ValidMarker(target) && File.Exists(Path.Combine(target,Manifest))) foreach(var line in File.ReadAllLines(Path.Combine(target,Manifest)))previous.Add(line);
+        var previousHashes=new Dictionary<string,string>(hashes,StringComparer.OrdinalIgnoreCase);
+        var staging=Path.Combine(Path.GetTempPath(),"Inkstone-Setup-"+Guid.NewGuid().ToString("N"));
+        try {
+            report(4,"正在解压离线组件，请稍候…");
+            var content=ExtractPayload(staging);
+            report(7,"检查共享运行库，准备完整离线备用环境…");
+            var runtimeFiles=RuntimeSupport.Provision(target,content,Assembly.GetExecutingAssembly().GetManifestResourceStream("desktopRuntime"),Assembly.GetExecutingAssembly().GetManifestResourceStream("decoder"));
+            foreach(var relative in runtimeFiles){installed.Add(relative);hashes[relative]=FileHash(SafeChild(target,relative));}
+            var files=Directory.GetFiles(content,"*",SearchOption.AllDirectories);
             int i=0;
-            foreach(var entry in zip.Entries) {
-                if(string.IsNullOrEmpty(entry.Name))continue;
-                var rel=entry.FullName.Replace('/',Path.DirectorySeparatorChar);
+            foreach(var source in files) {
+                var rel=source.Substring(content.Length+1);
                 var destination=SafeChild(target,rel);Directory.CreateDirectory(Path.GetDirectoryName(destination));
                 // Reject junctions inside an existing installation before copying files.
                 var check=Path.GetDirectoryName(destination);while(check.Length>=target.Length){if(Directory.Exists(check)&&(File.GetAttributes(check)&FileAttributes.ReparsePoint)!=0)throw new IOException("安装目录含链接，已停止写入。");if(check==target)break;check=Path.GetDirectoryName(check);}
                 string oldHash;
                 if(upgrading&&File.Exists(destination)&&rel.StartsWith("Samples\\",StringComparison.OrdinalIgnoreCase)&&(!hashes.TryGetValue(rel,out oldHash)||oldHash!=FileHash(destination))){
-                    if(!hashes.ContainsKey(rel))using(var input=entry.Open())using(var hash=SHA256.Create())hashes[rel]=BitConverter.ToString(hash.ComputeHash(input)).Replace("-","");
+                    if(!hashes.ContainsKey(rel))hashes[rel]=FileHash(source);
                     installed.Add(rel);continue;
                 }
-                using(var input=entry.Open())using(var output=File.Create(destination))input.CopyTo(output);
+                File.Copy(source,destination,true);
                 hashes[rel]=FileHash(destination);
-                installed.Add(rel); report(10+(++i*82/zip.Entries.Count),"正在安装墨阅与本地转换组件…");
+                installed.Add(rel); report(10+(++i*82/files.Length),"正在安装墨阅与本地转换组件…");
             }
+        } finally {
+            // Only remove the unique temporary directory created by this setup process.
+            var tempRoot=Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\')+"\\";
+            if(Path.GetFullPath(staging).StartsWith(tempRoot+"Inkstone-Setup-",StringComparison.OrdinalIgnoreCase))try{if(Directory.Exists(staging))Directory.Delete(staging,true);}catch{}
         }
         File.WriteAllText(Path.Combine(target,Marker),"INKSTONE-1\n"+(register?"registered":"isolated"));
         File.WriteAllLines(hashFile,hashes.Select(p=>p.Key+"|"+p.Value).ToArray());
         installed.Add(Marker);installed.Add(Manifest);installed.Add(".inkstone-hashes.txt");File.WriteAllLines(Path.Combine(target,Manifest),installed.OrderBy(s=>s).ToArray());
+        // Remove only obsolete, unchanged files owned by the previous package.
+        foreach(var relative in previous.Where(s=>!installed.Contains(s))) {
+            var obsolete=RuntimeSupport.Child(target,relative);string expected;
+            if(File.Exists(obsolete)&&previousHashes.TryGetValue(relative,out expected)&&FileHash(obsolete)==expected) {
+                File.Delete(obsolete);
+                var parent=Path.GetDirectoryName(obsolete);
+                while(parent.StartsWith(target+"\\",StringComparison.OrdinalIgnoreCase)&&Directory.Exists(parent)&&!Directory.EnumerateFileSystemEntries(parent).Any()) {
+                    if((File.GetAttributes(parent)&FileAttributes.ReparsePoint)!=0)break;
+                    Directory.Delete(parent);parent=Path.GetDirectoryName(parent);
+                }
+            }
+        }
         if(register) { report(95,"创建快捷方式和文件打开入口…");Register(target); }
         report(100,"安装完成");
+    }
+    private static string ExtractPayload(string staging) {
+        Directory.CreateDirectory(staging);
+        string archive=Path.Combine(staging,"payload.7z"),decoder=Path.Combine(staging,"7zr.exe"),content=Path.Combine(staging,"content");
+        foreach(var item in new[]{new[]{"payload",archive},new[]{"decoder",decoder}})
+            using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream(item[0])) {
+                if(resource==null)throw new IOException("安装包缺少离线组件，请重新下载安装程序。");
+                using(var output=File.Create(item[1]))resource.CopyTo(output);
+            }
+        var start=new ProcessStartInfo(decoder,"x \""+archive+"\" -o\""+content+"\" -y -bso0 -bsp0"){UseShellExecute=false,CreateNoWindow=true};
+        using(var process=Process.Start(start)) {
+            if(!process.WaitForExit(300000)){try{process.Kill();process.WaitForExit();}catch{}throw new IOException("离线组件解压超时，请重试安装。");}
+            if(process.ExitCode!=0)throw new IOException("离线组件校验或解压失败，请重新下载安装包。");
+        }
+        if(!File.Exists(Path.Combine(content,"Inkstone.exe")))throw new IOException("安装包中的程序文件不完整。");
+        return content;
     }
     internal static bool ValidMarker(string target) { var path=Path.Combine(target,Marker);return File.Exists(path)&&File.ReadAllText(path).StartsWith("INKSTONE-1\n",StringComparison.Ordinal); }
     internal static string FileHash(string path){using(var stream=File.OpenRead(path))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","");}

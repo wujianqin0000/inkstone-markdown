@@ -4,7 +4,9 @@ Microsoft.Web.WebView2 - Microsoft, BSD-3-Clause. Runtime redistribution is subj
 https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26/License
 
 Pandoc 3.14 - John MacFarlane and contributors, GPL-2.0-or-later.
-Distributed as a separate unmodified executable. Copyright/license text is in Tools/pandoc.
+Distributed as a separate executable with debug sections and COFF symbols removed using LLVM 20261202.
+The upstream version and executable code, runtime data, imports, relocations and resources are unchanged.
+Copyright/license text and build notes are in Tools/pandoc. Reproduction: scripts/fetch-llvm.mjs and scripts/optimize-pandoc.mjs.
 Corresponding source: https://github.com/jgm/pandoc/tree/3.14
 Source archives: https://github.com/jgm/pandoc/releases/tag/3.14
 
@@ -15,3 +17,15 @@ highlight.js 11.11.1 - BSD-3-Clause
 esbuild is a build-time tool (MIT), not required on the end user's computer.
 
 Complete npm dependency license notices are generated into Web/third-party-licenses.txt by the build script.
+
+7zr.exe 26.06 - Igor Pavlov, public domain. Redistributed unmodified within the installer for offline 7z/LZMA2 extraction.
+7-Zip Extra (7za.exe) is used only while building, not installed with Inkstone.
+Downloads and corresponding source: https://github.com/ip7z/7zip/releases/tag/26.06
+
+Microsoft .NET Desktop Runtime 10.0.9 - reused from a compatible existing installation, or deployed unmodified from the full offline fallback.
+Fallback copyright and license notices are included with the runtime payload (LICENSE.txt and ThirdPartyNotices.txt).
+https://github.com/dotnet/runtime/tree/v10.0.9
+https://github.com/dotnet/wpf/tree/v10.0.9
+
+LLVM-MinGW 20261202 is used only as a build tool and is not required or installed on the end user's computer.
+https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202

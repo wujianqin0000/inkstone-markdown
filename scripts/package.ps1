@@ -1,36 +1,53 @@
-param([string]$Version = '1.0.3', [switch]$SkipPublish)
+param([string]$Version = '1.0.4', [switch]$SkipPublish)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be major.minor.patch' }
-New-Item -ItemType Directory -Path 'dist','artifacts\packaging' -Force | Out-Null
+New-Item -ItemType Directory -Path 'dist','artifacts\packaging','artifacts\AppShared' -Force | Out-Null
 & $PSScriptRoot\build-brand-assets.ps1
+& node scripts/fetch-7zip.mjs
+if ($LASTEXITCODE -ne 0) { throw '7-Zip tool verification failed' }
+& node scripts/fetch-llvm.mjs
+if ($LASTEXITCODE -ne 0) { throw 'LLVM tool verification failed' }
+& node scripts/optimize-pandoc.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Pandoc optimization failed' }
+$compressor=Join-Path $PWD 'tools\7zip\extra\x64\7za.exe'
 if (-not $SkipPublish) {
+    $appOutput=Join-Path $PWD 'artifacts\AppShared'
+    if(Test-Path -LiteralPath $appOutput){
+        $item=Get-Item -LiteralPath $appOutput
+        if($item.FullName -ne $appOutput -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unsafe build output path'}
+        Remove-Item -LiteralPath $appOutput -Recurse -Force
+    }
     & npm.cmd run build:web
     if ($LASTEXITCODE -ne 0) { throw 'Web build failed' }
     & node scripts/generate-licenses.mjs
-    & node scripts/dotnet.mjs publish src/Inkstone/Inkstone.csproj --no-restore -r win-x64 --self-contained true -c Release -p:Version=$Version -o artifacts/App
+    & node scripts/prepare-shared-runtime.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Complete desktop runtime preparation failed' }
+    & node scripts/dotnet.mjs publish src/Inkstone/Inkstone.csproj --no-restore -r win-x64 --self-contained false -c Release -p:Version=$Version -p:RuntimeFrameworkVersion=10.0.9 -p:RollForward=LatestPatch -p:AppHostDotNetSearch=EnvironmentVariable "-p:PandocDirectory=$(Join-Path $PWD 'tools\pandoc-optimized')" -o artifacts/AppShared
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
+    Move-Item -LiteralPath 'artifacts\AppShared\Inkstone.exe' -Destination 'artifacts\AppShared\Inkstone.App.exe' -Force
 }
-$compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $compiler)) { throw '.NET Framework C# compiler not found' }
-& $compiler /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/win32icon:$(Join-Path $PWD 'assets\brand\inkstone.ico')" "/win32manifest:$(Join-Path $PWD 'installer\app.manifest')" "/out:$(Join-Path $PWD 'artifacts\App\Uninstall.exe')" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PWD 'installer\Uninstall.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compile failed' }
-$versionCode = 'using System.Reflection; [assembly: AssemblyFileVersion("' + $Version + '.0")] namespace InkstoneSetup { internal static class BuildInfo { internal const string Version = "' + $Version + '"; } }'
+$runtimeArchive=Join-Path $PWD 'artifacts\packaging\desktop-runtime.7z'
+if(Test-Path -LiteralPath $runtimeArchive){Remove-Item -LiteralPath $runtimeArchive}
+& $compressor a $runtimeArchive (Join-Path $PWD 'artifacts\SharedRuntime\*') -t7z -m0=LZMA2 -mx=9 -md=64m -ms=on -mmt=2 -mtm=off -mta=off -mtc=off -bso0 -bsp0
+if($LASTEXITCODE -ne 0){throw 'Runtime archive compression failed'}
+$runtimeHash=(Get-FileHash -LiteralPath $runtimeArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+$decoderHash=(Get-FileHash -LiteralPath 'tools\7zip\7zr.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+$versionCode = 'using System.Reflection; [assembly: AssemblyFileVersion("' + $Version + '.0")] namespace InkstoneSetup { internal static class BuildInfo { internal const string Version = "' + $Version + '"; internal const string RuntimeVersion="10.0.9"; internal const string RuntimeSha256="'+$runtimeHash+'"; internal const string DecoderSha256="'+$decoderHash+'"; } }'
 Set-Content -LiteralPath 'artifacts\packaging\Version.cs' -Value $versionCode -Encoding UTF8
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$payload = Join-Path $PWD 'artifacts\packaging\payload.zip'
+$compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$brandIcon=Join-Path $PWD 'assets\brand\inkstone.ico'
+$winManifest=Join-Path $PWD 'installer\app.manifest'
+& $PSScriptRoot\compile-launcher.ps1
+& $PSScriptRoot\compile-updater.ps1
+& $compiler /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/win32icon:$brandIcon" "/win32manifest:$winManifest" "/out:$(Join-Path $PWD 'artifacts\AppShared\Uninstall.exe')" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PWD 'installer\Uninstall.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compile failed' }
+$pandocHash=(Get-FileHash -LiteralPath artifacts/AppShared/Tools/pandoc/pandoc.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$runtimeFingerprint=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("INKSTONE-RUNTIME-1|10.0.9|$runtimeHash|$decoderHash|$pandocHash"))).ToLowerInvariant()
+& node scripts/prepare-update.mjs --catalogue --app artifacts/AppShared --version $Version --runtime $runtimeFingerprint
+if ($LASTEXITCODE -ne 0) { throw 'Update catalogue generation failed' }
+$payload = Join-Path $PWD 'artifacts\packaging\payload.7z'
 if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload }
-[System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $PWD 'artifacts\App'), $payload, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-$runtime = Join-Path $PWD 'tools\downloads\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
-$signature = Get-AuthenticodeSignature -LiteralPath $runtime
-if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'WebView2 installer signature invalid' }
-$setup = Join-Path $PWD ('dist\墨阅Markdown-' + $Version + '-安装程序.exe')
-& $compiler /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/win32icon:$(Join-Path $PWD 'assets\brand\inkstone.ico')" "/win32manifest:$(Join-Path $PWD 'installer\app.manifest')" "/out:$setup" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll "/resource:$payload,payload" "/resource:$runtime,webview2" "/resource:$(Join-Path $PWD 'assets\brand\inkstone-logo-256.png'),logo" (Join-Path $PWD 'installer\Setup.cs') (Join-Path $PWD 'artifacts\packaging\Version.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Installer compile failed' }
-$hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-$manifest = [ordered]@{version=$Version;downloadUrl='https://YOUR-UPDATE-HOST/InkstoneSetup.exe';sha256=$hash;notes='请填写此版本更新说明。'}
-$manifest | ConvertTo-Json | Set-Content -LiteralPath 'dist\update-manifest.example.json' -Encoding utf8
-@{Version=$Version;File=$setup;Bytes=(Get-Item -LiteralPath $setup).Length;SHA256=$hash} | ConvertTo-Json | Set-Content -LiteralPath 'dist\build-receipt.json' -Encoding utf8
-Write-Output "Built $setup"
-Write-Output "SHA256 $hash"
-Copy-Item -LiteralPath 'docs\使用说明.txt' -Destination 'dist\使用说明.txt' -Force
+& $compressor a $payload (Join-Path $PWD 'artifacts\AppShared\*') -t7z -m0=LZMA2 -mx=9 -md=64m -ms=on -mmt=2 -bso0 -bsp0
+if ($LASTEXITCODE -ne 0) { throw 'Offline payload compression failed' }
+& $PSScriptRoot\compile-installer.ps1 -Version $Version

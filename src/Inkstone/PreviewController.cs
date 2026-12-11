@@ -5,15 +5,19 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace Inkstone;
 
+public sealed record PreviewSummary(int Revision, Heading[] Headings, string[] Warnings);
+public sealed record PreviewScroll(int Revision, double Line, string? Edge);
+
 public sealed class PreviewController(WebView2 view) : IDisposable
 {
     public static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
     private readonly ResourceResolver resources = new();
     private readonly SemaphoreSlim renderLock = new(1);
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly Dictionary<int, TaskCompletionSource> rendering = new();
+    private readonly Dictionary<int, TaskCompletionSource<PreviewSummary>> rendering = new();
     private int revision;
     public event Action<string>? LinkClicked;
+    public event Action<PreviewScroll>? Scrolled;
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(Paths.UserData);
@@ -47,12 +51,17 @@ public sealed class PreviewController(WebView2 view) : IDisposable
             {
                 case "ready": ready.TrySetResult(); break;
                 case "rendered":
-                    if (rendering.TryGetValue(m.GetProperty("revision").GetInt32(), out var complete)) complete.TrySetResult();
+                    if (rendering.TryGetValue(m.GetProperty("revision").GetInt32(), out var complete))
+                        complete.TrySetResult(JsonSerializer.Deserialize<PreviewSummary>(m.GetRawText(), Json)!);
+                    break;
+                case "renderSuperseded":
+                    if (rendering.TryGetValue(m.GetProperty("revision").GetInt32(), out var superseded)) superseded.TrySetCanceled();
                     break;
                 case "renderFailed":
                     if (rendering.TryGetValue(m.GetProperty("revision").GetInt32(), out var failed)) failed.TrySetException(new IOException(m.GetProperty("error").GetString()));
                     break;
                 case "link": LinkClicked?.Invoke(m.GetProperty("href").GetString() ?? ""); break;
+                case "previewScroll": Scrolled?.Invoke(JsonSerializer.Deserialize<PreviewScroll>(m.GetRawText(), Json)!); break;
                 case "image":
                     var id = m.GetProperty("id").GetInt32(); string? data = null, error = null;
                     try { data = await resources.ReadImageAsync(m.GetProperty("src").GetString()!, m.GetProperty("baseDirectory").GetString()!); }
@@ -68,18 +77,37 @@ public sealed class PreviewController(WebView2 view) : IDisposable
         await renderLock.WaitAsync();
         try
         {
-            var id = ++revision; var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); rendering[id] = completion;
-            try {
-                var payload = JsonSerializer.Serialize(new { revision = id, source, baseDirectory = directory }, Json);
-                await view.ExecuteScriptAsync("window.ink.render(" + payload + "); void 0;");
-                await completion.Task.WaitAsync(TimeSpan.FromSeconds(75));
-                var result = await view.ExecuteScriptAsync("window.ink.snapshot()");
-                return JsonSerializer.Deserialize<RenderSnapshot>(result, Json) ?? throw new IOException("预览结果为空。");
-            }
-            finally { rendering.Remove(id); }
+            await RenderCoreAsync(source, directory, true);
+            var result = await view.ExecuteScriptAsync("window.ink.snapshot()");
+            return JsonSerializer.Deserialize<RenderSnapshot>(result, Json) ?? throw new IOException("预览结果为空。");
         }
         finally { renderLock.Release(); }
     }
+    public async Task<PreviewSummary> RenderPreviewAsync(string source, string directory)
+    {
+        await renderLock.WaitAsync();
+        try { return await RenderCoreAsync(source, directory, false); }
+        finally { renderLock.Release(); }
+    }
+    private async Task<PreviewSummary> RenderCoreAsync(string source, string directory, bool export)
+    {
+        var id = ++revision;
+        var completion = new TaskCompletionSource<PreviewSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rendering[id] = completion;
+        try
+        {
+            // Serialize large documents without blocking the WPF input thread.
+            var payload = await Task.Run(() => JsonSerializer.Serialize(new { revision = id, source, baseDirectory = directory, export }, Json));
+            await view.ExecuteScriptAsync("window.ink.render(" + payload + "); void 0;");
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(75));
+        }
+        finally { rendering.Remove(id); }
+    }
+    public void InvalidateRender() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"invalidate\"}");
+    public void RequestScrollPosition() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"requestScroll\"}");
+    public void ClearScrollAnchor() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"clearScrollAnchor\"}");
+    public void SyncSourceScroll(int revision, double line, string? edge) => view.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "sourceScroll", revision, line, edge }, Json));
+    public Task<string> DiagnosticsAsync() => view.ExecuteScriptAsync("window.ink.diagnostics()");
     public Task ScrollToAsync(string id) => view.ExecuteScriptAsync("window.ink.scrollTo(" + JsonSerializer.Serialize(id) + ")");
     public async Task<bool> FindAsync(string text)
     {

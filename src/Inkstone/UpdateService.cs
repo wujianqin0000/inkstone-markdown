@@ -6,8 +6,9 @@ using System.Text.RegularExpressions;
 
 namespace Inkstone;
 
-public sealed record UpdateManifest(string Version, string DownloadUrl, string Sha256, string? Notes);
-public sealed class UpdateService : IDisposable
+public sealed record IncrementalPackage(string FromVersion, string DownloadUrl, string Sha256, string RuntimeFingerprint, long Bytes);
+public sealed record UpdateManifest(string Version, string DownloadUrl, string Sha256, string? Notes, IncrementalPackage[]? Incremental = null);
+public sealed partial class UpdateService : IDisposable
 {
     public const string DefaultSource = "https://github.com/wujianqin0000/inkstone-markdown/releases/latest/download/update.json";
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(15) };
@@ -45,15 +46,57 @@ public sealed class UpdateService : IDisposable
         if (!Version.TryParse(manifest.Version, out var version) || version.Major < 1 || version.Build < 0) throw new IOException("更新版本号必须为 major.minor.patch 格式。");
         ValidateUrl(manifest.DownloadUrl ?? "");
         if (!Regex.IsMatch(manifest.Sha256 ?? "", "^[a-fA-F0-9]{64}$")) throw new IOException("更新清单缺少有效的 SHA-256 校验值。");
+        foreach (var package in manifest.Incremental ?? []) {
+            ValidateUrl(package.DownloadUrl);
+            if ((package.FromVersion != "*" && (!Version.TryParse(package.FromVersion, out var from) || from.Build < 0 || from >= version)) || package.Bytes <= 0 || package.Bytes > 1024L * 1024 * 1024 ||
+                !Regex.IsMatch(package.Sha256 ?? "", "^[a-fA-F0-9]{64}$") || !Regex.IsMatch(package.RuntimeFingerprint ?? "", "^[a-fA-F0-9]{64}$")) throw new IOException("增量更新清单无效。");
+        }
         return manifest;
     }
     public static bool IsNewer(UpdateManifest manifest) => Version.Parse(manifest.Version) > CurrentVersion;
+    public static int CleanupInstalledPackages()
+    {
+        var root = Path.Combine(Paths.UserData, "Updates");
+        var removed = 0;
+        try
+        {
+            if (!Directory.Exists(root) || IsLink(Paths.UserData) || IsLink(root)) return 0;
+            foreach (var directory in Directory.GetDirectories(root))
+            {
+                try
+                {
+                    if (IsLink(directory) || !Version.TryParse(Path.GetFileName(directory), out var version) || version > CurrentVersion) continue;
+                    foreach (var name in new[] { "InkstoneSetup.exe", "InkstoneUpdate.zip" }) {
+                        var installer = Path.Combine(directory, name);
+                        if (File.Exists(installer) && !IsLink(installer)) { File.Delete(installer); removed++; }
+                    }
+                    foreach (var helper in Directory.GetDirectories(directory, "Apply-*")) {
+                        if (IsLink(helper) || !Guid.TryParseExact(Path.GetFileName(helper)[6..], "N", out _)) continue;
+                        foreach (var name in new[] { "Inkstone.Updater.exe", "update-plan.json", "update.log" }) {
+                            var file = Path.Combine(helper, name);
+                            try { if (File.Exists(file) && !IsLink(file)) File.Delete(file); } catch (IOException) { }
+                        }
+                        if (!Directory.EnumerateFileSystemEntries(helper).Any()) Directory.Delete(helper);
+                    }
+                    if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return removed;
+    }
+    private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
     public async Task<string> DownloadAsync(UpdateManifest manifest, IProgress<double>? progress, CancellationToken cancellation = default)
     {
         if (!IsNewer(manifest)) throw new IOException("该安装包版本不高于当前版本，已阻止降级或重复安装。");
-        var uri = ValidateUrl(manifest.DownloadUrl); if (!Regex.IsMatch(manifest.Sha256 ?? "", "^[a-fA-F0-9]{64}$")) throw new IOException("安装包校验值无效。");
-        var directory = Path.Combine(Paths.UserData, "Updates", Version.Parse(manifest.Version).ToString()); Directory.CreateDirectory(directory);
-        var output = Path.Combine(directory, "InkstoneSetup.exe"); var temp = output + "." + Guid.NewGuid().ToString("N") + ".download";
+        return await DownloadPayloadAsync(manifest.Version, manifest.DownloadUrl, manifest.Sha256, "InkstoneSetup.exe", false, progress, cancellation);
+    }
+    private async Task<string> DownloadPayloadAsync(string version, string url, string sha256, string name, bool zip, IProgress<double>? progress, CancellationToken cancellation)
+    {
+        var uri = ValidateUrl(url); if (!Regex.IsMatch(sha256 ?? "", "^[a-fA-F0-9]{64}$")) throw new IOException("更新包校验值无效。");
+        var directory = Path.Combine(Paths.UserData, "Updates", Version.Parse(version).ToString()); Directory.CreateDirectory(directory);
+        var output = Path.Combine(directory, name); var temp = output + "." + Guid.NewGuid().ToString("N") + ".download";
         try
         {
             using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation); response.EnsureSuccessStatusCode(); ValidateUrl(response.RequestMessage!.RequestUri!.AbsoluteUri);
@@ -71,9 +114,9 @@ public sealed class UpdateService : IDisposable
                     progress?.Report(length > 0 ? Math.Min(100, total * 100.0 / length.Value) : -1);
                 }
                 var actual = Convert.ToHexString(hash.GetHashAndReset());
-                if (!string.Equals(actual, manifest.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("安装包 SHA-256 校验失败，文件已拒绝，未启动安装。");
+                if (!string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("更新包 SHA-256 校验失败，文件已拒绝，未启动更新。");
                 if (total < 2) throw new IOException("更新包为空。");
-                file.Position = 0; if (file.ReadByte() != 'M' || file.ReadByte() != 'Z') throw new IOException("更新内容不是 Windows 安装程序。");
+                file.Position = 0; if (file.ReadByte() != (zip ? 'P' : 'M') || file.ReadByte() != (zip ? 'K' : 'Z')) throw new IOException("更新包格式不正确。");
             }
             File.Move(temp, output, true); return output;
         }

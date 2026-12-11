@@ -1,53 +1,79 @@
-import MarkdownIt from 'markdown-it';
-import katex from 'katex';
 import mermaid from 'mermaid';
-import hljs from 'highlight.js/lib/common';
 
-const pending=new Map();let requestId=0;let current=null;let warnings=[];
-function nativeImage(src){return new Promise((resolve,reject)=>{
- const id=++requestId;const timer=setTimeout(()=>{pending.delete(id);reject(Error('图片读取超时：'+src))},25000);
- pending.set(id,{resolve,reject,timer});window.chrome.webview.postMessage({kind:'image',id,src,baseDirectory:current.baseDirectory});
+const article=document.getElementById('content');
+const worker=new Worker('parser.js'),parsing=new Map(),pending=new Map();
+const imageAssets=new WeakMap(),diagramAssets=new WeakMap();
+const failedImages=new WeakMap();
+let requestId=0,generation=0,current=null,records=[],anchors=[],lineCount=1;
+let expectedScroll=null,scrollFrame=0,layoutFrame=0,rendering=false,sourceAnchor=null;
+const stats={parses:0,createdBlocks:0,reusedBlocks:0,diagramRenders:0,rasterizations:0,snapshots:0};
+const post=m=>chrome.webview.postMessage(m);
+worker.onmessage=({data})=>{const p=parsing.get(data.id);if(!p)return;parsing.delete(data.id);data.error?p.reject(Error(data.error)):p.resolve(data);};
+worker.onerror=e=>{for(const p of parsing.values())p.reject(Error(e.message||'文档解析线程未完成'));parsing.clear();};
+function parse(source){stats.parses++;return new Promise((resolve,reject)=>{const id=++requestId;parsing.set(id,{resolve,reject});worker.postMessage({id,source});});}
+function nativeImage(src,baseDirectory){return new Promise((resolve,reject)=>{
+ const id=++requestId,timer=setTimeout(()=>{pending.delete(id);reject(Error('图片读取超时：'+src));},25000);
+ pending.set(id,{resolve,reject,timer});post({kind:'image',id,src,baseDirectory});
 });}
-window.chrome?.webview.addEventListener('message',e=>{const m=e.data;if(m.kind!=='imageResult')return;const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);if(m.error)p.reject(Error(m.error));else p.resolve(m.data);});
-const escape=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-function mathHtml(source,display){try{return katex.renderToString(source,{displayMode:display,throwOnError:true,strict:'error',trust:false,output:'htmlAndMathml',maxExpand:1000});}catch(e){warnings.push('公式无法渲染：'+source.slice(0,120)+'（'+e.message+'）');return `<span class="render-warning">${escape(source)}</span>`;}}
-function mathPlugin(md){
- md.inline.ruler.before('escape','ink_math',(state,silent)=>{
-  const start=state.pos;const dollar=state.src[start]==='$'&&state.src[start+1]!=='$';const slash=state.src.slice(start,start+2)==='\\(';
-  if(!dollar&&!slash)return false;
-  const open=slash?2:1,close=slash?'\\)':'$';
-  if(dollar&&/\s/.test(state.src[start+1]||''))return false;
-  let end=start+open;
-  while((end=state.src.indexOf(close,end))>=0){if(state.src[end-1]!=='\\'||slash)break;end+=close.length;}
-  if(end<0||end===start+open)return false;
-  if(dollar&&(/\s/.test(state.src[end-1])||/\d/.test(state.src[end+1]||'')))return false;
-  if(!silent){const t=state.push('ink_math','math',0);t.content=state.src.slice(start+open,end);}
-  state.pos=end+close.length;return true;
+chrome.webview.addEventListener('message',({data:m})=>{
+ if(m.kind==='invalidate'){generation++;return;}
+ if(m.kind==='clearScrollAnchor'){sourceAnchor=null;return;}
+ if(m.kind==='requestScroll'){sourceAnchor=null;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(current&&!rendering){buildAnchors();post({kind:'previewScroll',revision:current.revision,...scrollPosition()});}}));return;}
+ if(m.kind==='sourceScroll'){if(current?.revision===m.revision&&!rendering){sourceAnchor=m;scrollToLine(m.line,m.edge);}return;}
+ if(m.kind!=='imageResult')return;const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(m.error)):p.resolve(m.data);
+});
+function check(ticket){if(ticket!==generation)throw new DOMException('预览已被更新的内容替代','AbortError');}
+function patchBlocks(blocks,reset){
+ const available=new Map();
+ if(!reset)for(const record of records){let pool=available.get(record.html);if(!pool)available.set(record.html,pool={items:[],index:0});pool.items.push(record);}
+ const next=blocks.map(block=>{
+  const pool=available.get(block.html),existing=pool?.items[pool.index++];
+  if(existing){stats.reusedBlocks++;return {...existing,...block};}
+  const template=document.createElement('template');template.innerHTML=block.html;stats.createdBlocks++;
+  return {...block,nodes:[...template.content.childNodes]};
  });
- md.block.ruler.before('fence','ink_math_block',(state,startLine,endLine,silent)=>{
-  const first=state.src.slice(state.bMarks[startLine]+state.tShift[startLine],state.eMarks[startLine]).trim();
-  const marker=first.startsWith('$$')?'$$':first.startsWith('\\[')?'\\[':null;if(!marker)return false;
-  const closing=marker==='$$'?'$$':'\\]';if(silent)return true;
-  let text=first.slice(2),next=startLine+1;
-  if(text.endsWith(closing)){text=text.slice(0,-2);}else{let found=false;for(;next<endLine;next++){
-   const line=state.src.slice(state.bMarks[next]+state.tShift[next],state.eMarks[next]);
-   if(line.trimEnd().endsWith(closing)){text+='\n'+line.trimEnd().slice(0,-2);next++;found=true;break;}text+='\n'+line;
-  }if(!found){warnings.push('第 '+(startLine+1)+' 行数学公式缺少结束符 '+closing);}}
-  const t=state.push('ink_math_block','math',0);t.block=true;t.content=text.trim();t.map=[startLine,next];state.line=next;return true;
- },{alt:['paragraph','reference','blockquote','list']});
- md.renderer.rules.ink_math=(tokens,i)=>mathHtml(tokens[i].content,false);
- md.renderer.rules.ink_math_block=(tokens,i)=>'<div class="math-display">'+mathHtml(tokens[i].content,true)+'</div>\n';
+ const retained=new Set(next.flatMap(r=>r.nodes));
+ for(const node of [...article.childNodes])if(!retained.has(node))node.remove();
+ let cursor=article.firstChild;
+ for(const record of next)for(const node of record.nodes){if(node===cursor)cursor=cursor.nextSibling;else article.insertBefore(node,cursor);}
+ records=next;
 }
-const md=new MarkdownIt({html:false,linkify:true,typographer:false,highlight(code,lang){
- if(lang&&hljs.getLanguage(lang)){try{return hljs.highlight(code,{language:lang,ignoreIllegals:true}).value;}catch{}}
- return escape(code);
-}}).use(mathPlugin);
-md.renderer.rules.image=(tokens,i,opts,env,self)=>{
- const t=tokens[i];t.attrSet('data-source',t.attrGet('src'));t.attrSet('src','data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
- t.attrSet('alt',self.renderInlineAsText(t.children||[],opts,env));return self.renderToken(tokens,i,opts);
-};
-const fence=md.renderer.rules.fence;
-md.renderer.rules.fence=(tokens,i,opts,env,self)=>tokens[i].info.trim().split(/\s+/)[0]==='mermaid'?`<div class="diagram" data-chart="${env.charts.push(tokens[i].content)-1}"></div>`:fence(tokens,i,opts,env,self);
+function buildAnchors(){
+ const candidates=[{line:0,y:0}];
+ for(const record of records)for(const node of record.nodes){
+  if(node.nodeType!==Node.ELEMENT_NODE)continue;
+  const mapped=[...(node.matches('[data-ink-start]')?[node]:[]),...node.querySelectorAll('[data-ink-start]')];
+  for(const element of mapped){const rect=element.getBoundingClientRect();if(rect.height===0)continue;
+   const start=record.line+Number(element.dataset.inkStart),end=record.line+Number(element.dataset.inkEnd),span=end-start;
+   candidates.push({line:start,span,priority:0,y:rect.top+scrollY});
+   if(end>start)candidates.push({line:end,span,priority:1,y:rect.bottom+scrollY});
+  }
+ }
+ candidates.sort((a,b)=>a.line-b.line||(a.priority??-1)-(b.priority??-1)||(a.span??0)-(b.span??0));anchors=[];
+ for(const a of candidates)if((!anchors.length||a.line>anchors.at(-1).line)&&(!anchors.length||a.y>=anchors.at(-1).y))anchors.push(a);
+ anchors.push({line:lineCount,y:Math.max(document.documentElement.scrollHeight,innerHeight)});
+}
+function interpolate(value,key,out){
+ if(!anchors.length)return 0;let lo=0,hi=anchors.length-1;
+ while(lo+1<hi){const mid=(lo+hi)>>1;if(anchors[mid][key]<=value)lo=mid;else hi=mid;}
+ const a=anchors[lo],b=anchors[hi],fraction=Math.max(0,Math.min(1,(value-a[key])/Math.max(.001,b[key]-a[key])));
+ return a[out]+fraction*(b[out]-a[out]);
+}
+function scrollToLine(line,edge){
+ const max=Math.max(0,document.documentElement.scrollHeight-innerHeight);
+ const y=edge==='top'?0:edge==='bottom'?max:Math.max(0,Math.min(max,interpolate(line,'line','y')));
+ expectedScroll=y;window.scrollTo({top:y,behavior:'instant'});
+}
+function scrollPosition(){const max=Math.max(0,document.documentElement.scrollHeight-innerHeight);return {line:interpolate(scrollY,'y','line'),edge:scrollY<1?'top':max>0&&scrollY>=max-1?'bottom':null};}
+window.addEventListener('scroll',()=>{
+ if(scrollFrame)return;scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;if(rendering||!current)return;
+  if(expectedScroll!==null&&Math.abs(scrollY-expectedScroll)<2){expectedScroll=null;return;}expectedScroll=null;
+  sourceAnchor=null;post({kind:'previewScroll',revision:current.revision,...scrollPosition()});
+ });
+},{passive:true});
+for(const event of ['wheel','pointerdown','touchstart','keydown'])window.addEventListener(event,()=>{expectedScroll=null;sourceAnchor=null;},{passive:true});
+new ResizeObserver(()=>{if(layoutFrame)return;layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;if(!rendering){buildAnchors();if(sourceAnchor?.revision===current?.revision)scrollToLine(sourceAnchor.line,sourceAnchor.edge);}});}).observe(article);
+
 mermaid.initialize({startOnLoad:false,securityLevel:'strict',suppressErrorRendering:true,theme:'base',themeVariables:{fontFamily:'Microsoft YaHei, Segoe UI, sans-serif',primaryColor:'#edf6f0',primaryTextColor:'#243c32',primaryBorderColor:'#72a78b',lineColor:'#6c8274',secondaryColor:'#f6f4eb',tertiaryColor:'#f0f5f2'},flowchart:{htmlLabels:false,useMaxWidth:true},sequence:{useMaxWidth:true}});
 async function svgPng(svg){
  const doc=new DOMParser().parseFromString(svg,'image/svg+xml');const node=doc.documentElement;let vb=node.getAttribute('viewBox')?.split(/[ ,]+/).map(Number);
@@ -57,35 +83,75 @@ async function svgPng(svg){
  const img=new Image();img.src=data;await img.decode();const canvas=document.createElement('canvas');canvas.width=Math.ceil(w*scale);canvas.height=Math.ceil(h*scale);
  const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/png');
 }
+async function loadImages(baseDirectory,warnings,ticket,refresh){
+ return Promise.all([...article.querySelectorAll('img,[data-ink-image-error]')].map(async img=>{
+  const failed=failedImages.get(img);
+  let asset=imageAssets.get(img);const src=failed?.src??asset?.src??img.getAttribute('data-source');
+  const alt=failed?.alt??img.alt??'';
+  if(asset&&!refresh)return asset;
+  try{
+   const data=await nativeImage(src,baseDirectory);check(ticket);
+   if(asset?.data===data)return asset;
+   if(failed){const replacement=document.createElement('img');replacement.alt=alt;img.replaceWith(replacement);img=replacement;}
+   img.src=data;img.removeAttribute('data-source');await img.decode();check(ticket);
+   asset={src,data,wordData:null};imageAssets.set(img,asset);return asset;
+  }catch(e){if(e.name==='AbortError')throw e;warnings.push(e.message);const warning=document.createElement('span');warning.className='render-warning';warning.setAttribute('data-ink-image-error','');warning.textContent='图片无法读取：'+src;failedImages.set(warning,{src,alt});img.replaceWith(warning);return null;}
+ }));
+}
+async function prepareExport(ticket){
+ // Canvas conversion and large base64 snapshots are only needed for an export.
+ for(const img of article.querySelectorAll('img')){
+  const asset=imageAssets.get(img);if(!asset||asset.wordData||!/^data:image\/(svg\+xml|webp)/i.test(asset.data))continue;
+  try{const canvas=document.createElement('canvas'),scale=Math.min(1,4096/img.naturalWidth,4096/img.naturalHeight);
+   canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+   canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);asset.wordData=canvas.toDataURL('image/png');stats.rasterizations++;check(ticket);
+  }catch(e){if(e.name==='AbortError')throw e;current.warnings.push('Word 图片无法转换：'+asset.src+'（'+e.message+'）');}
+ }
+ for(const host of article.querySelectorAll('[data-chart]')){const asset=diagramAssets.get(host);if(asset&&!asset.png&&asset.svg){
+  try{asset.png=await svgPng(asset.svg);stats.rasterizations++;check(ticket);}
+  catch(e){if(e.name==='AbortError')throw e;current.warnings.push('流程图 '+(Number(host.dataset.chart)+1)+' 无法渲染：'+e.message);}
+ }}
+ current.warnings=[...new Set(current.warnings)];
+}
 window.ink={
  async render(payload){
-  current=payload;warnings=[];const charts=[],headings=[],images=[];const env={charts};
+  const ticket=++generation,position=scrollPosition();rendering=true;
+  const changed=!current||current.source!==payload.source||current.baseDirectory!==payload.baseDirectory;
   try{
-   const tokens=md.parse(payload.source,env);const slugs=new Map();
-   for(let i=0;i<tokens.length;i++){const t=tokens[i];if(t.type!=='heading_open')continue;
-    const text=tokens[i+1]?.content||'';let slug=text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'-')||'section';const count=slugs.get(slug)||0;slugs.set(slug,count+1);if(count)slug+='-'+count;
-    t.attrSet('id',slug);headings.push({id:slug,text,level:Number(t.tag.slice(1)),line:(t.map?.[0]||0)+1});
+   if(changed){
+    const parsed=await parse(payload.source);check(ticket);
+    patchBlocks(parsed.blocks,current?.baseDirectory!==payload.baseDirectory);lineCount=parsed.lineCount;
+    const imageWarnings=[],diagramWarnings=[];
+    await loadImages(payload.baseDirectory,imageWarnings,ticket,false);check(ticket);
+    for(const host of article.querySelectorAll('[data-chart]')){
+     const i=Number(host.dataset.chart),source=parsed.charts[i];let asset=diagramAssets.get(host);
+     if(asset?.source===source){if(asset.error)diagramWarnings.push(asset.error);continue;}
+     try{const {svg}=await mermaid.render('ink_'+payload.revision+'_'+i,source);check(ticket);host.innerHTML=svg;asset={source,svg,png:null};stats.diagramRenders++;}
+     catch(e){if(e.name==='AbortError')throw e;const error='流程图 '+(i+1)+' 无法渲染：'+e.message;diagramWarnings.push(error);host.className='render-warning';host.textContent=source;asset={source,png:null,error};}
+     diagramAssets.set(host,asset);check(ticket);
+    }
+    await document.fonts.ready;check(ticket);
+    current={source:payload.source,baseDirectory:payload.baseDirectory,revision:payload.revision,headings:parsed.headings,parseWarnings:parsed.warnings,diagramWarnings,warnings:[...new Set([...parsed.warnings,...imageWarnings,...diagramWarnings])]};
+   }else current.revision=payload.revision;
+   if(payload.export){
+    if(!changed){const imageWarnings=[];await loadImages(payload.baseDirectory,imageWarnings,ticket,true);current.warnings=[...new Set([...current.parseWarnings,...imageWarnings,...current.diagramWarnings])];}
+    await prepareExport(ticket);
    }
-   const article=document.getElementById('content');article.innerHTML=md.renderer.render(tokens,md.options,env);
-   await Promise.all([...article.querySelectorAll('img')].map(async img=>{
-    const src=img.getAttribute('data-source');try{const data=await nativeImage(src);img.src=data;img.removeAttribute('data-source');await img.decode();let wordData=null;
-     if(/^data:image\/(svg\+xml|webp)/i.test(data)){const canvas=document.createElement('canvas');const scale=Math.min(1,4096/img.naturalWidth,4096/img.naturalHeight);canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);wordData=canvas.toDataURL('image/png');}
-     images.push({src,data,wordData});}
-    catch(e){warnings.push(e.message);const warning=document.createElement('span');warning.className='render-warning';warning.textContent='图片无法读取：'+src;img.replaceWith(warning);}
-   }));
-   const diagramResults=[];
-   for(let i=0;i<charts.length;i++){
-    const host=article.querySelector(`[data-chart="${i}"]`);
-    try{const {svg}=await mermaid.render('ink_'+payload.revision+'_'+i,charts[i]);host.innerHTML=svg;const png=await svgPng(svg);diagramResults.push({source:charts[i],png});}
-    catch(e){warnings.push('流程图 '+(i+1)+' 无法渲染：'+e.message);host.className='render-warning';host.textContent=charts[i];diagramResults.push({source:charts[i],png:null});}
-   }
-   await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-   window.ink.result={revision:payload.revision,html:article.innerHTML,headings,images,diagrams:diagramResults,warnings:[...new Set(warnings)]};
-   chrome.webview.postMessage({kind:'rendered',revision:payload.revision,headings,warnings:window.ink.result.warnings});
-  }catch(e){chrome.webview.postMessage({kind:'renderFailed',revision:payload.revision,error:e.message});}
+   await new Promise(r=>requestAnimationFrame(r));check(ticket);buildAnchors();scrollToLine(position.line,position.edge);
+   post({kind:'rendered',revision:payload.revision,headings:current.headings,warnings:current.warnings});
+  }catch(e){post({kind:e.name==='AbortError'?'renderSuperseded':'renderFailed',revision:payload.revision,error:e.message});}
+  finally{rendering=false;}
  },
- snapshot(){return window.ink.result;},
- scrollTo(id){document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'});}
+ snapshot(){
+  stats.snapshots++;const copy=article.cloneNode(true);
+  for(const node of copy.querySelectorAll('[data-ink-start]')){node.removeAttribute('data-ink-start');node.removeAttribute('data-ink-end');}
+  for(const node of copy.querySelectorAll('[data-ink-image-error]'))node.removeAttribute('data-ink-image-error');
+  return {revision:current.revision,html:copy.innerHTML,headings:current.headings,warnings:current.warnings,
+   images:[...article.querySelectorAll('img')].map(img=>imageAssets.get(img)).filter(Boolean),
+   diagrams:[...article.querySelectorAll('[data-chart]')].map(host=>{const asset=diagramAssets.get(host);return {source:asset.source,png:asset.png};})};
+ },
+ scrollTo(id){document.getElementById(id)?.scrollIntoView({behavior:'instant',block:'start'});},
+ diagnostics(){return {...stats,revision:current?.revision,sourceLength:current?.source.length,lineCount,scrollY,maxScroll:Math.max(0,document.documentElement.scrollHeight-innerHeight),...scrollPosition()};}
 };
-document.addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;const href=a.getAttribute('href');e.preventDefault();if(href?.startsWith('#')){try{window.ink.scrollTo(decodeURIComponent(href.slice(1)))}catch{}}else chrome.webview.postMessage({kind:'link',href});});
-chrome.webview.postMessage({kind:'ready'});
+document.addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;const href=a.getAttribute('href');e.preventDefault();if(href?.startsWith('#')){try{window.ink.scrollTo(decodeURIComponent(href.slice(1)));}catch{}}else post({kind:'link',href});});
+post({kind:'ready'});

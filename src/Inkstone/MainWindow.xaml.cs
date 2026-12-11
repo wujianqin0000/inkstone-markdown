@@ -15,9 +15,16 @@ public partial class MainWindow : Window
 {
     private readonly string[] args;
     private readonly DispatcherTimer debounce = new() { Interval = TimeSpan.FromMilliseconds(360) };
+    private readonly DispatcherTimer scrollSync = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(32) };
     private PreviewController? preview;
     private ExportService? exporter;
     private RenderSnapshot? snapshot;
+    private string editorText = "", renderedText = "";
+    private string[] previewWarnings = [];
+    private int[] lineStarts = [0];
+    private int previewRevision;
+    private bool refreshRequested, applyingPreviewScroll, aligningModeScroll;
+    private Task? refreshTask;
     private string? filePath;
     private string baseDirectory = Path.Combine(AppContext.BaseDirectory, "Samples");
     private string savedText = "", newline = "\n";
@@ -26,18 +33,29 @@ public partial class MainWindow : Window
     private bool editing, changingMode;
     private GridLength editColumnWidth = new(1, GridUnitType.Star);
     private double zoom = 1;
+    private readonly CancellationTokenSource startupCancellation = new();
+    private UpdateManifest? startupUpdate;
 
     public MainWindow(string[] args)
     {
         this.args = args; InitializeComponent(); SetEditingMode(false, false);
-        if (args.Contains("--verify") || args.Contains("--verify-modes")) ShowActivated = false;
+        if (args.Contains("--verify") || args.Contains("--verify-modes") || args.Contains("--verify-editor")) ShowActivated = false;
+        if (args.Contains("--update-probe")) { ShowActivated = false; ShowInTaskbar = false; Opacity = 0; }
         debounce.Tick += async (_, _) => { debounce.Stop(); if (!busy) await RefreshPreviewAsync(); };
+        scrollSync.Tick += (_, _) => { scrollSync.Stop(); SyncSourceScroll(); };
+        Editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(Editor_ScrollChanged));
+        Editor.PreviewMouseWheel += (_, _) => CancelPreviewScroll();
+        Editor.PreviewMouseDown += (_, _) => CancelPreviewScroll();
+        Editor.PreviewKeyDown += (_, _) => CancelPreviewScroll();
+        Editor.SizeChanged += (_, _) => ScheduleScrollSync();
         PreviewKeyDown += HandleShortcuts;
     }
-    private bool Dirty => Editor.Text != savedText;
+    private bool Dirty => editorText != savedText;
     private void SetEditingMode(bool value, bool focus = true)
     {
         if (changingMode || SourcePane is null || Editor is null) return;
+        var enteringEdit = value && !editing;
+        aligningModeScroll = enteringEdit && initialized && previewRevision > 0 && renderedText == editorText;
         changingMode = true;
         try
         {
@@ -54,6 +72,9 @@ public partial class MainWindow : Window
             PreviewHint.Text = value ? "● 实时同步" : "只读 · 点击“编辑”修改";
             UpdateCursor();
             if (focus && initialized) { if (value) Editor.Focus(); else Preview.Focus(); }
+            if (aligningModeScroll) { scrollSync.Stop(); preview?.RequestScrollPosition(); }
+            else if (value && initialized) ScheduleScrollSync();
+            if (!value && initialized) preview?.ClearScrollAnchor();
         }
         finally { changingMode = false; }
     }
@@ -66,19 +87,26 @@ public partial class MainWindow : Window
     {
         try
         {
-            preview = new(Preview); preview.LinkClicked += OpenLink;
+            preview = new(Preview); preview.LinkClicked += OpenLink; preview.Scrolled += Preview_Scrolled;
             await preview.InitializeAsync(); exporter = new(); initialized = true;
+            if (args.Contains("--update-probe")) {
+                await preview.RenderPreviewAsync("# 更新启动检查\n\n中文与 $E=mc^2$。\n\n```mermaid\nflowchart TD\n A --> B\n```", baseDirectory);
+                closingApproved = true; Application.Current.Shutdown(0); return;
+            }
             if (args.Contains("--verify")) { await VerifyAsync(); return; }
             if (args.Contains("--verify-modes")) { await VerifyModesAsync(); return; }
+            if (args.Contains("--verify-editor")) { await VerifyEditorAsync(); return; }
             var input = args.FirstOrDefault(s => !s.StartsWith("--"));
             if (input is not null && File.Exists(input)) await LoadFileAsync(Path.GetFullPath(input));
             else await LoadWelcomeAsync();
             Preview.Focus();
+            _ = CheckStartupUpdateAsync();
         }
         catch (Exception ex)
         {
             Status.Text = "初始化未完成";
-            if (args.Contains("--verify") || args.Contains("--verify-modes")) { WriteVerificationError(ex); closingApproved = true; Application.Current.Shutdown(1); }
+            if (args.Contains("--update-probe")) { File.AppendAllText(Path.Combine(Paths.UserData, "update-probe.log"), ex + "\n"); closingApproved = true; Application.Current.Shutdown(1); }
+            else if (args.Contains("--verify") || args.Contains("--verify-modes") || args.Contains("--verify-editor")) { WriteVerificationError(ex); closingApproved = true; Application.Current.Shutdown(1); }
             else MessageBox.Show(this, "无法准备阅读环境：" + ex.Message + "\n\n请确认已安装 Microsoft Edge WebView2 Runtime，或重新运行安装程序。", "墨阅 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -101,34 +129,53 @@ public partial class MainWindow : Window
         var name = filePath is null ? "未命名文档.md" : Path.GetFileName(filePath);
         Title = (Dirty ? "● " : "") + name + " — 墨阅 Markdown"; FileLabel.Text = name + (Dirty ? " · 未保存" : ""); FileLabel.ToolTip = filePath ?? "保存时选择位置";
     }
-    private async Task RefreshPreviewAsync()
+    private Task RefreshPreviewAsync()
     {
-        if (!initialized || preview is null) return;
-        var source = Editor.Text; var directory = baseDirectory;
-        try
-        {
-            Status.Text = "正在更新预览…";
-            var result = await preview.RenderAsync(source, directory);
-            if (source != Editor.Text || directory != baseDirectory) return;
-            snapshot = result; Outline.ItemsSource = result.Headings;
-            Status.Text = result.Warnings.Length == 0 ? "本地文档 · 预览已更新" : $"预览含 {result.Warnings.Length} 项提示 · 帮助 → 查看当前文档提示";
+        if (!initialized || preview is null) return Task.CompletedTask;
+        refreshRequested = true;
+        // One active render and one latest request; never accumulate old document copies.
+        return refreshTask ??= RefreshPreviewLoopAsync();
+    }
+    private async Task RefreshPreviewLoopAsync()
+    {
+        await Task.Yield();
+        try {
+            while (refreshRequested) {
+                refreshRequested = false;
+                var source = editorText; var directory = baseDirectory;
+                try {
+                    Status.Text = "正在更新预览…";
+                    var result = await preview!.RenderPreviewAsync(source, directory);
+                    if (source != editorText || directory != baseDirectory) continue;
+                    renderedText = source; previewRevision = result.Revision; previewWarnings = result.Warnings;
+                    aligningModeScroll = false;
+                    if (Outline.ItemsSource is not Heading[] headings || !headings.SequenceEqual(result.Headings)) Outline.ItemsSource = result.Headings;
+                    Status.Text = result.Warnings.Length == 0 ? "本地文档 · 预览已更新" : $"预览含 {result.Warnings.Length} 项提示 · 帮助 → 查看当前文档提示";
+                    ScheduleScrollSync();
+                }
+                catch (OperationCanceledException) { /* Superseded by a newer edit. */ }
+                catch (Exception ex) { Status.Text = "预览未完成：" + ex.Message; }
+            }
         }
-        catch (Exception ex) { Status.Text = "预览未完成：" + ex.Message; }
+        finally { refreshTask = null; }
     }
     private void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
+        var previousLength = editorText.Length;
+        editorText = Editor.Text;
+        UpdateLineStarts(previousLength, e);
         if (FileLabel is null) return; UpdateTitle();
-        if (initialized && !busy) { debounce.Stop(); debounce.Start(); }
+        if (initialized) preview?.InvalidateRender();
+        if (initialized && !busy) { debounce.Stop(); debounce.Interval = TimeSpan.FromMilliseconds(editorText.Length > 250_000 ? 500 : 250); debounce.Start(); }
         UpdateCursor();
     }
     private void Editor_SelectionChanged(object sender, RoutedEventArgs e) => UpdateCursor();
     private void UpdateCursor()
     {
         if (CursorStatus is null) return;
-        if (!editing) { CursorStatus.Text = $"{Editor.Text.Length:N0} 字符   阅读模式   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}"; return; }
-        var line = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (line < 0) line = 0;
-        var start = Editor.GetCharacterIndexFromLineIndex(line); if (start < 0) start = 0;
-        CursorStatus.Text = $"{Editor.Text.Length:N0} 字符   行 {line + 1} : {Editor.CaretIndex - start + 1}   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}";
+        if (!editing) { CursorStatus.Text = $"{editorText.Length:N0} 字符   阅读模式   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}"; return; }
+        var line = LogicalLine(Editor.CaretIndex);
+        CursorStatus.Text = $"{editorText.Length:N0} 字符   行 {line + 1} : {Editor.CaretIndex - lineStarts[line] + 1}   {encoding.WebName.ToUpperInvariant()}   {zoom:P0}";
     }
     private async Task<bool> ConfirmUnsavedAsync()
     {
@@ -183,7 +230,21 @@ public partial class MainWindow : Window
         if (busy) { Status.Text = "请等待当前操作完成后再关闭。"; return; }
         await RunAsync(async () => { if (await ConfirmUnsavedAsync()) { closingApproved = true; _ = Dispatcher.BeginInvoke(new Action(Close)); } });
     }
-    protected override void OnClosed(EventArgs e) { debounce.Stop(); preview?.Dispose(); base.OnClosed(e); }
+    protected override void OnClosed(EventArgs e) { startupCancellation.Cancel(); debounce.Stop(); scrollSync.Stop(); preview?.Dispose(); base.OnClosed(e); }
+    private async Task CheckStartupUpdateAsync()
+    {
+        await Task.Run(UpdateService.CleanupInstalledPackages);
+        using var service = new UpdateService();
+        var available = await new StartupUpdateChecker(service).CheckOnceAsync(startupCancellation.Token);
+        if (available is not null && !startupCancellation.IsCancellationRequested && IsLoaded) ShowStartupUpdate(available);
+    }
+    private void ShowStartupUpdate(UpdateManifest available)
+    {
+        startupUpdate = available;
+        UpdateNotice.Text = "发现新版本 " + available.Version + "，可下载更新。";
+        UpdateBanner.Visibility = Visibility.Visible;
+    }
+    private void DismissUpdate_Click(object sender, RoutedEventArgs e) => UpdateBanner.Visibility = Visibility.Collapsed;
     private void Window_DragOver(object sender, DragEventArgs e) { e.Effects = !busy && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; }
     private async void Window_Drop(object sender, DragEventArgs e)
     {
@@ -209,8 +270,8 @@ public partial class MainWindow : Window
         await preview.ScrollToAsync(item.Id);
         if (!editing) return;
         // Source lines are logical lines, independent of the editor's visual wrapping.
-        var lines = Editor.Text.Split('\n'); var index = lines.Take(item.Line - 1).Sum(s => s.Length + 1);
-        Editor.CaretIndex = Math.Min(index, Editor.Text.Length); var visualLine = Editor.GetLineIndexFromCharacterIndex(Editor.CaretIndex); if (visualLine >= 0) Editor.ScrollToLine(visualLine);
+        var index = lineStarts[Math.Clamp(item.Line - 1, 0, lineStarts.Length - 1)];
+        Editor.CaretIndex = index; var visualLine = Editor.GetLineIndexFromCharacterIndex(index); if (visualLine >= 0) Editor.ScrollToLine(visualLine);
     }
     private void Find_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Visible; FindText.Focus(); FindText.SelectAll(); }
     private void CloseFind_Click(object sender, RoutedEventArgs e) { FindPanel.Visibility = Visibility.Collapsed; if (editing) Editor.Focus(); else Preview.Focus(); }
@@ -231,12 +292,13 @@ public partial class MainWindow : Window
     private void ZoomIn_Click(object sender, RoutedEventArgs e) => SetZoom(zoom + .1);
     private void ZoomOut_Click(object sender, RoutedEventArgs e) => SetZoom(zoom - .1);
     private void ZoomReset_Click(object sender, RoutedEventArgs e) => SetZoom(1);
-    private void Warnings_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, snapshot?.Warnings.Length > 0 ? string.Join("\n\n", snapshot.Warnings) : "当前预览没有发现转换提示。", "文档提示", MessageBoxButton.OK, snapshot?.Warnings.Length > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+    private void Warnings_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, previewWarnings.Length > 0 ? string.Join("\n\n", previewWarnings) : "当前预览没有发现转换提示。", "文档提示", MessageBoxButton.OK, previewWarnings.Length > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
     private void About_Click(object sender, RoutedEventArgs e) => MessageBox.Show(this, "墨阅 Markdown " + UpdateService.CurrentVersion.ToString(3) + "\n\n本地阅读、编辑与导出。\nHTML · PDF · Word\n\n使用文件菜单或 Ctrl+O 打开文档。\n第三方组件许可见安装目录 THIRD-PARTY-NOTICES.txt。", "关于墨阅");
     private void Update_Click(object sender, RoutedEventArgs e)
     {
         if (busy || !initialized) return;
-        new UpdateWindow(ConfirmUnsavedAsync, () => { closingApproved = true; Close(); }) { Owner = this }.ShowDialog();
+        new UpdateWindow(ConfirmUnsavedAsync, () => { closingApproved = true; Close(); }, startupUpdate, () => filePath) { Owner = this }.ShowDialog();
+        startupUpdate = null; UpdateBanner.Visibility = Visibility.Collapsed;
     }
     private void HandleShortcuts(object sender, KeyEventArgs e)
     {
@@ -258,7 +320,9 @@ public partial class MainWindow : Window
             var dialog = new SaveFileDialog { Title = "导出 " + format.ToUpperInvariant(), Filter = $"{format.ToUpperInvariant()} 文件 (*.{format})|*.{format}", DefaultExt = "." + format, AddExtension = true, FileName = Path.GetFileNameWithoutExtension(filePath ?? "文档.md") + "." + format };
             if (dialog.ShowDialog(this) != true) return;
             Status.Text = "正在准备导出，请稍候…";
+            if (refreshTask is not null) await refreshTask;
             var source = Editor.Text; snapshot = await preview!.RenderAsync(source, baseDirectory); Outline.ItemsSource = snapshot.Headings;
+            previewRevision = snapshot.Revision; previewWarnings = snapshot.Warnings; renderedText = source;
             if (snapshot.Warnings.Length > 0 && MessageBox.Show(this, string.Join("\n\n", snapshot.Warnings.Take(8)) + "\n\n输出可能不完整。仍然继续导出吗？", "发现文档问题", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { Status.Text = "已取消导出，请先处理文档提示。"; return; }
             var warnings = snapshot.Warnings;
             if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
@@ -310,6 +374,19 @@ public partial class MainWindow : Window
         Check(!editing && Editor.IsReadOnly, "opening a document resets to reading mode");
         await RunAsync(() => Task.CompletedTask);
         Check(!editing && Editor.IsReadOnly && ModeControls.IsEnabled, "finishing file operations preserves read-only mode");
+        Check(UpdateBanner.Visibility == Visibility.Collapsed, "update notice stays hidden until a newer version is found");
+        var update = new UpdateManifest($"{UpdateService.CurrentVersion.Major}.{UpdateService.CurrentVersion.Minor}.{UpdateService.CurrentVersion.Build + 1}", "https://example.com/setup.exe", new string('a', 64), "启动更新通知验证");
+        ShowStartupUpdate(update);
+        Check(UpdateBanner.Visibility == Visibility.Visible && UpdateNotice.Text.Contains(update.Version) && !editing && !Dirty, "startup update notice leaves document and reading mode intact");
+        {
+            var updateWindow = new UpdateWindow(ConfirmUnsavedAsync, () => { }, update);
+            Check(updateWindow.InstallButton.IsEnabled && updateWindow.Info.Text.Contains(update.Version), "startup notice opens update details ready for an explicit download");
+            updateWindow.SourceText.Text = "https://example.com/other.json";
+            Check(!updateWindow.InstallButton.IsEnabled, "changing update source invalidates the offered package");
+            updateWindow.Close();
+        }
+        DismissUpdate_Click(this, new RoutedEventArgs());
+        Check(UpdateBanner.Visibility == Visibility.Collapsed && !editing, "dismissing update notice keeps reading uninterrupted");
         await preview.CaptureAsync(Path.Combine(output, "reading-preview.png"));
         await File.WriteAllTextAsync(Path.Combine(output, "mode-report.json"), JsonSerializer.Serialize(new { status = "passed", checks }, new JsonSerializerOptions { WriteIndented = true }));
         closingApproved = true; Application.Current.Shutdown(0);
