@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private double zoom = 1;
     private readonly CancellationTokenSource startupCancellation = new();
     private UpdateManifest? startupUpdate;
+    private bool pdfLandscape;
 
     public MainWindow(string[] args)
     {
@@ -317,6 +318,12 @@ public partial class MainWindow : Window
     {
         var format = (string)((Button)sender).Tag;
         await RunAsync(async () => {
+            if (format == "pdf")
+            {
+                var options = new PdfExportWindow(pdfLandscape) { Owner = this };
+                if (options.ShowDialog() != true) return;
+                pdfLandscape = options.Landscape;
+            }
             var dialog = new SaveFileDialog { Title = "导出 " + format.ToUpperInvariant(), Filter = $"{format.ToUpperInvariant()} 文件 (*.{format})|*.{format}", DefaultExt = "." + format, AddExtension = true, FileName = Path.GetFileNameWithoutExtension(filePath ?? "文档.md") + "." + format };
             if (dialog.ShowDialog(this) != true) return;
             Status.Text = "正在准备导出，请稍候…";
@@ -326,7 +333,7 @@ public partial class MainWindow : Window
             if (snapshot.Warnings.Length > 0 && MessageBox.Show(this, string.Join("\n\n", snapshot.Warnings.Take(8)) + "\n\n输出可能不完整。仍然继续导出吗？", "发现文档问题", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { Status.Text = "已取消导出，请先处理文档提示。"; return; }
             var warnings = snapshot.Warnings;
             if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
-            else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, OrientationBox.SelectedIndex == 1);
+            else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, pdfLandscape);
             else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot)).Warnings;
             Status.Text = warnings.Length == 0 ? "已导出 · " + dialog.FileName : $"已导出（含 {warnings.Length} 项提示，请检查）· {dialog.FileName}";
             if (warnings.Length > 0) MessageBox.Show(this, "文件已生成，但含以下问题：\n\n" + string.Join("\n\n", warnings), "导出含提示", MessageBoxButton.OK, MessageBoxImage.Warning);

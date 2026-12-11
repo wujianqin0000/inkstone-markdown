@@ -1,4 +1,4 @@
-param([string]$Version='1.0.5',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='修复增量更新文件替换失败：临时占用时自动重试，持续失败时安全回滚，保留文档与安装记录。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例')
+param([string]$Version='1.0.6',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='PDF 纸张方向移到导出时选择，工具栏更简洁；支持 A4 纵向和横向。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

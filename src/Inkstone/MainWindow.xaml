@@ -14,7 +14,6 @@
     <Border x:Name="ModeControls" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#E5EEE8" BorderBrush="#D6E2D9" BorderThickness="1" Padding="3" CornerRadius="9" Margin="12,0"><StackPanel Orientation="Horizontal"><RadioButton x:Name="ReadModeButton" Content="阅读" AutomationProperties.Name="阅读模式" IsChecked="True" Style="{StaticResource ModeButton}" GroupName="ViewMode" Checked="Mode_Checked" ToolTip="阅读模式 · F2 切换"/><RadioButton x:Name="EditModeButton" Content="编辑" AutomationProperties.Name="编辑模式" Style="{StaticResource ModeButton}" GroupName="ViewMode" Checked="Mode_Checked" ToolTip="编辑模式 · F2 切换"/></StackPanel></Border>
     <StackPanel x:Name="ExportButtons" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
      <Button Content="打开文件" Click="Open_Click" ToolTip="Ctrl+O" Margin="0,0,16,0"/>
-     <ComboBox x:Name="OrientationBox" Width="94" SelectedIndex="0" VerticalContentAlignment="Center" Margin="0,0,10,0" ToolTip="PDF 纸张方向"><ComboBoxItem Content="A4 纵向"/><ComboBoxItem Content="A4 横向"/></ComboBox>
      <Button Content="导出 HTML" Tag="html" Click="Export_Click"/><Button Content="导出 PDF" Tag="pdf" Click="Export_Click"/>
      <Button Content="导出 Word" Tag="docx" Click="Export_Click" Background="#147D70" BorderBrush="#147D70" Foreground="White" Margin="6,0,0,0"/>
     </StackPanel>

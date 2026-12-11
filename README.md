@@ -8,7 +8,7 @@
 
 ## 安装和使用
 
-从 Releases 下载并运行 `Inkstone-1.0.5-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.5-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。包含 .NET 运行时、Pandoc 和微软 WebView2 完整离线安装程序；已有 WebView2 时会跳过该组件安装。安装过程不下载缺少的依赖。
+从 Releases 下载并运行 `Inkstone-1.0.6-Setup-x64.exe`。本地构建的对应文件为 `dist/墨阅Markdown-1.0.6-安装程序.exe`。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Inkstone`，提供桌面和开始菜单快捷方式。包含 .NET 运行时、Pandoc 和微软 WebView2 完整离线安装程序；已有 WebView2 时会跳过该组件安装。安装过程不下载缺少的依赖。
 
 1.0.4 采用 7z/LZMA2 固实压缩，并优化运行库部署及 Word 组件：
 
@@ -34,6 +34,8 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 
 ## 更新
 
+1.0.6 将 A4 纵向／横向选择移到点击“导出 PDF”后出现的选项窗口；确认后再选择保存位置。
+
 1.0.5 增加文件替换自动重试：临时占用解除后继续更新，无需再次点击；持续失败时安全回滚。重试过程不弹窗，成功后自动重启，最终失败才提示。
 
 1.0.4 起在启动后后台检查更新：只在有新版时显示提示条，无网络或没有新版时不打扰阅读。1.0.2/1.0.3 首次需在“更新 → 检查更新”中再点击“检查更新”，或下载完整安装包升级到 1.0.4；之后才能获得启动通知和增量更新。日常修改保持当前版本号，只有用户明确要求发布时才递增并上传。
@@ -57,7 +59,7 @@ Word 分页和字体与浏览器可能不同。支持常用 Markdown 和 LaTeX �
 为兼容尚未安装 CET 补丁的原版 Windows 10，应用采用微软提供的 [`CETCompat=false` 构建选项](https://learn.microsoft.com/en-us/dotnet/core/compatibility/interop/9.0/cet-support)。此选项让墨阅的 .NET AppHost 不启用 CET 硬件影子栈保护，适用于完整离线部署的旧系统；Windows 系统防护策略和安装包内完整 .NET 运行库均未改动。具体补测系统及结果见验收记录。
 
 ```powershell
-pwsh -File scripts/build.ps1 -Version 1.0.5
+pwsh -File scripts/build.ps1 -Version 1.0.6
 ```
 
 脚本根据 `package-lock.json` 安装前端依赖，准备固定版本 Pandoc、NuGet 依赖、便携 7-Zip/LLVM 构建工具和微软 WebView2 离线运行环境，再构建应用与完整离线安装程序。开发 SDK 需包含固定的 .NET 10.0.9 桌面运行库，以制作完整备用包。Pandoc、7-Zip 和 LLVM 校验值、WebView2 数字签名在构建时检查。`dist/build-receipt.json` 记录安装包的 SHA-256。联网发生在开发机准备依赖时，用户安装时不需要联网。
