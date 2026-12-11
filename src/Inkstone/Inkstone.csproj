@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Inkstone</AssemblyName>
     <RootNamespace>Inkstone</RootNamespace>
-    <Version>1.0.6</Version>
+    <Version>1.0.7</Version>
     <ApplicationIcon>../../assets/brand/inkstone.ico</ApplicationIcon>
     <PublishTrimmed>false</PublishTrimmed>
     <!-- Original offline Windows 10 images can lack the CET updates required by .NET 9+. -->

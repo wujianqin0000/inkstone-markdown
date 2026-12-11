@@ -326,17 +326,34 @@ public partial class MainWindow : Window
             }
             var dialog = new SaveFileDialog { Title = "导出 " + format.ToUpperInvariant(), Filter = $"{format.ToUpperInvariant()} 文件 (*.{format})|*.{format}", DefaultExt = "." + format, AddExtension = true, FileName = Path.GetFileNameWithoutExtension(filePath ?? "文档.md") + "." + format };
             if (dialog.ShowDialog(this) != true) return;
-            Status.Text = "正在准备导出，请稍候…";
-            if (refreshTask is not null) await refreshTask;
-            var source = Editor.Text; snapshot = await preview!.RenderAsync(source, baseDirectory); Outline.ItemsSource = snapshot.Headings;
-            previewRevision = snapshot.Revision; previewWarnings = snapshot.Warnings; renderedText = source;
-            if (snapshot.Warnings.Length > 0 && MessageBox.Show(this, string.Join("\n\n", snapshot.Warnings.Take(8)) + "\n\n输出可能不完整。仍然继续导出吗？", "发现文档问题", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { Status.Text = "已取消导出，请先处理文档提示。"; return; }
-            var warnings = snapshot.Warnings;
-            if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
-            else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, pdfLandscape);
-            else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot)).Warnings;
-            Status.Text = warnings.Length == 0 ? "已导出 · " + dialog.FileName : $"已导出（含 {warnings.Length} 项提示，请检查）· {dialog.FileName}";
-            if (warnings.Length > 0) MessageBox.Show(this, "文件已生成，但含以下问题：\n\n" + string.Join("\n\n", warnings), "导出含提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            BeginExportNotice(format);
+            try
+            {
+                // Paint the notice before preparing a potentially large document.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (refreshTask is not null) await refreshTask;
+                var source = Editor.Text; snapshot = await preview!.RenderAsync(source, baseDirectory); Outline.ItemsSource = snapshot.Headings;
+                previewRevision = snapshot.Revision; previewWarnings = snapshot.Warnings; renderedText = source;
+                if (snapshot.Warnings.Length > 0 && MessageBox.Show(this, string.Join("\n\n", snapshot.Warnings.Take(8)) + "\n\n输出可能不完整。仍然继续导出吗？", "发现文档问题", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                {
+                    EndExportNotice("已取消导出", "文档存在提示，本次未写入导出文件。");
+                    Status.Text = "已取消导出，请先处理文档提示。"; return;
+                }
+                UpdateExportStage("正在生成 " + format.ToUpperInvariant() + " 文件，请稍候…");
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                var warnings = snapshot.Warnings;
+                if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
+                else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, pdfLandscape);
+                else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot)).Warnings;
+                EndExportNotice(warnings.Length == 0 ? format.ToUpperInvariant() + " 导出完成" : $"{format.ToUpperInvariant()} 已导出，含 {warnings.Length} 项提示", dialog.FileName, dialog.FileName);
+                Status.Text = warnings.Length == 0 ? "已导出 · " + dialog.FileName : $"已导出（含 {warnings.Length} 项提示，请检查）· {dialog.FileName}";
+                if (warnings.Length > 0) MessageBox.Show(this, "文件已生成，但含以下问题：\n\n" + string.Join("\n\n", warnings), "导出含提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception ex)
+            {
+                EndExportNotice("导出未完成", ex.Message);
+                throw;
+            }
         });
     }
     private string VerificationOutput => args.SkipWhile(s => s != "--out").Skip(1).FirstOrDefault() ?? Path.Combine(AppContext.BaseDirectory, "Verification");

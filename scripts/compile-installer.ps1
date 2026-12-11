@@ -1,4 +1,4 @@
-param([string]$Version='1.0.6')
+param([string]$Version='1.0.7')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
