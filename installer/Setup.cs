@@ -18,6 +18,7 @@ internal static class Setup {
     internal const string Manifest = ".inkstone-files.txt";
     internal const string ProductKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkstone";
     internal const string ProgId = "Inkstone.Markdown";
+    internal static bool Online { get { return Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains("online-components"); } }
     internal static string DefaultTarget { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Inkstone"); } }
     [STAThread] private static int Main(string[] args) {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
@@ -48,7 +49,7 @@ internal static class Setup {
             while(true) { try { using(var file=File.Open(existing,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){} break; } catch(IOException) { if(DateTime.UtcNow>deadline)throw new IOException("请先保存文档并关闭所有墨阅窗口，然后重试安装。"); Thread.Sleep(300); } }
         }
         report(2,"检查本地阅读环境…");
-        if(!HasWebView()) {
+        if(!Online&&!HasWebView()) {
             var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("webview2");
             if(resource==null)throw new IOException("缺少 WebView2 Runtime，请使用包含离线运行环境的完整安装包。");
             var runtime=Path.Combine(Path.GetTempPath(),"Inkstone-WebView2-"+Guid.NewGuid().ToString("N")+".exe");
@@ -69,9 +70,10 @@ internal static class Setup {
         var staging=Path.Combine(Path.GetTempPath(),"Inkstone-Setup-"+Guid.NewGuid().ToString("N"));
         try {
             report(4,"正在解压离线组件，请稍候…");
+            OnlineReport=delegate(int percent,string message){report(4+Math.Max(0,percent)*50/100,message);};
             var content=ExtractPayload(staging);
-            report(7,"检查共享运行库，准备完整离线备用环境…");
-            var runtimeFiles=RuntimeSupport.Provision(target,content,Assembly.GetExecutingAssembly().GetManifestResourceStream("desktopRuntime"),Assembly.GetExecutingAssembly().GetManifestResourceStream("decoder"));
+            report(Online?58:7,Online?"运行组件将在首次启动时按需准备。":"检查共享运行库，准备完整离线备用环境…");
+            var runtimeFiles=Online?RuntimeSupport.PreservePreparedRuntime(target):RuntimeSupport.Provision(target,content,Assembly.GetExecutingAssembly().GetManifestResourceStream("desktopRuntime"),Assembly.GetExecutingAssembly().GetManifestResourceStream("decoder"));
             foreach(var relative in runtimeFiles){installed.Add(relative);hashes[relative]=FileHash(SafeChild(target,relative));}
             var files=Directory.GetFiles(content,"*",SearchOption.AllDirectories);
             int i=0;
@@ -87,9 +89,11 @@ internal static class Setup {
                 }
                 File.Copy(source,destination,true);
                 hashes[rel]=FileHash(destination);
-                installed.Add(rel); report(10+(++i*82/files.Length),"正在安装墨阅与本地转换组件…");
+                installed.Add(rel); report((Online?60:10)+(++i*(Online?32:82)/files.Length),Online?"正在安装墨阅核心程序…":"正在安装墨阅与本地转换组件…");
             }
+            if(Online)foreach(var file in OnDemandComponents.PreservePandoc(target)){var relative=file.Substring(target.Length+1);installed.Add(relative);hashes[relative]=FileHash(file);}
         } finally {
+            OnlineReport=null;
             // Only remove the unique temporary directory created by this setup process.
             var tempRoot=Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\')+"\\";
             if(Path.GetFullPath(staging).StartsWith(tempRoot+"Inkstone-Setup-",StringComparison.OrdinalIgnoreCase))try{if(Directory.Exists(staging))Directory.Delete(staging,true);}catch{}
@@ -114,6 +118,15 @@ internal static class Setup {
     }
     private static string ExtractPayload(string staging) {
         Directory.CreateDirectory(staging);
+        if(Online) {
+            var catalogue=OnDemandComponents.Read(Assembly.GetExecutingAssembly().GetManifestResourceStream("online-components"));
+            if(catalogue.version!=BuildInfo.Version)throw new IOException("安装组件版本不匹配。");
+            var archiveFile=Path.Combine(staging,"core.zip");var directory=Path.Combine(staging,"content");
+            // Capture the thread-local callback before parallel download workers report progress.
+            var report=OnlineReport;
+            OnDemandComponents.Download(OnDemandComponents.Find(catalogue,"core"),archiveFile,delegate(int percent,string message){if(report!=null)report(percent,message);},CancellationToken.None);
+            OnDemandComponents.ExtractZip(archiveFile,directory);return directory;
+        }
         string archive=Path.Combine(staging,"payload.7z"),decoder=Path.Combine(staging,"7zr.exe"),content=Path.Combine(staging,"content");
         foreach(var item in new[]{new[]{"payload",archive},new[]{"decoder",decoder}})
             using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream(item[0])) {
@@ -128,6 +141,7 @@ internal static class Setup {
         if(!File.Exists(Path.Combine(content,"Inkstone.exe")))throw new IOException("安装包中的程序文件不完整。");
         return content;
     }
+    [ThreadStatic]private static Action<int,string> OnlineReport;
     internal static bool ValidMarker(string target) { var path=Path.Combine(target,Marker);return File.Exists(path)&&File.ReadAllText(path).StartsWith("INKSTONE-1\n",StringComparison.Ordinal); }
     internal static string FileHash(string path){using(var stream=File.OpenRead(path))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","");}
     internal static string SafeChild(string root,string relative) {
@@ -136,13 +150,7 @@ internal static class Setup {
     }
     private static void Register(string target) {
         string exe=Path.Combine(target,"Inkstone.exe"),icon=exe+",0";
-        using(var key=Registry.CurrentUser.CreateSubKey(@"Software\Classes\"+ProgId))key.SetValue("","Markdown 文档（墨阅）");
-        SetKey(@"Software\Classes\"+ProgId+@"\DefaultIcon","",icon);
-        SetKey(@"Software\Classes\"+ProgId+@"\shell\open\command","","\""+exe+"\" \"%1\"");
-        foreach(var ext in new[]{".md",".markdown"})SetKey(@"Software\Classes\"+ext+@"\OpenWithProgids",ProgId,"");
-        SetKey(@"Software\Classes\Applications\Inkstone.exe","FriendlyAppName","墨阅 Markdown");
-        SetKey(@"Software\Classes\Applications\Inkstone.exe\shell\open\command","","\""+exe+"\" \"%1\"");
-        foreach(var ext in new[]{".md",".markdown"})SetKey(@"Software\Classes\Applications\Inkstone.exe\SupportedTypes",ext,"");
+        FileAssociations.Register(Registry.CurrentUser,exe);
         using(var key=Registry.CurrentUser.CreateSubKey(ProductKey)) {
             key.SetValue("DisplayName","墨阅 Markdown");key.SetValue("DisplayVersion",BuildInfo.Version);key.SetValue("Publisher","墨阅 Markdown");key.SetValue("InstallLocation",target);key.SetValue("DisplayIcon",icon);
             key.SetValue("UninstallString","\""+Path.Combine(target,"Uninstall.exe")+"\"");key.SetValue("NoModify",1);key.SetValue("NoRepair",1);
@@ -152,15 +160,14 @@ internal static class Setup {
         Shortcut(Path.Combine(menu,"墨阅 Markdown.lnk"),exe,target);Shortcut(Path.Combine(menu,"卸载墨阅.lnk"),Path.Combine(target,"Uninstall.exe"),target);
         SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
     }
-    private static void SetKey(string path,string name,string value){using(var key=Registry.CurrentUser.CreateSubKey(path))key.SetValue(name,value);}
     private static void Shortcut(string path,string executable,string target){dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(path);link.TargetPath=executable;link.WorkingDirectory=target;link.IconLocation=executable+",0";link.Save();Marshal.FinalReleaseComObject(link);Marshal.FinalReleaseComObject(shell);}
     [DllImport("shell32.dll")]private static extern void SHChangeNotify(uint a,uint b,IntPtr c,IntPtr d);
 }
 
 internal sealed class SetupForm:Form {
-    private TextBox target;private Button install,browse;private Label status;private ProgressBar progress;private CheckBox launch;private bool active,complete;private bool register;
+    private TextBox target;private Button install,browse;private Label status;private ProgressBar progress;private CheckBox launch,setDefault;private bool active,complete,launched;private bool register;
     internal SetupForm(string directory,bool register) {
-        this.register=register;Text="安装墨阅 Markdown";ClientSize=new Size(610,350);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.FromArgb(245,247,245);
+        this.register=register;Text="安装墨阅 Markdown";ClientSize=new Size(610,375);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.FromArgb(245,247,245);
         Icon=Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         using(var logoStream=Assembly.GetExecutingAssembly().GetManifestResourceStream("logo")){if(logoStream!=null)using(var logo=Image.FromStream(logoStream)){Controls.Add(new PictureBox{Image=new Bitmap(logo),SizeMode=PictureBoxSizeMode.Zoom,Location=new Point(24,22),Size=new Size(72,72)});}}
         var title=new Label{Text="墨阅 Markdown",Font=new Font(Font.FontFamily,23,FontStyle.Bold),ForeColor=Color.FromArgb(25,63,52),AutoSize=true,Location=new Point(108,24)};Controls.Add(title);
@@ -168,20 +175,35 @@ internal sealed class SetupForm:Form {
         Controls.Add(new Label{Text="安装位置（为当前用户安装，无需管理员权限）",AutoSize=true,Location=new Point(30,119)});
         target=new TextBox{Text=directory,Location=new Point(30,148),Size=new Size(455,29)};Controls.Add(target);
         browse=new Button{Text="浏览…",Location=new Point(495,146),Size=new Size(85,30)};browse.Click+=delegate{using(var dialog=new FolderBrowserDialog{SelectedPath=target.Text,Description="选择墨阅安装文件夹"})if(dialog.ShowDialog(this)==DialogResult.OK)target.Text=Path.Combine(dialog.SelectedPath,"Inkstone");};Controls.Add(browse);
-        status=new Label{Text="附带本地转换组件和离线阅读环境，升级保留文档与设置。",Location=new Point(30,195),Size=new Size(550,44)};Controls.Add(status);
+        status=new Label{Text=Setup.Online?"安装时联网下载核心程序；阅读环境和 Word 组件在需要时下载。":"附带本地转换组件和离线阅读环境，升级保留文档与设置。",Location=new Point(30,195),Size=new Size(550,44)};Controls.Add(status);
         progress=new ProgressBar{Location=new Point(30,242),Size=new Size(550,7)};Controls.Add(progress);
-        launch=new CheckBox{Text="安装完成后启动墨阅",Checked=true,AutoSize=true,Location=new Point(30,281)};Controls.Add(launch);
-        install=new Button{Text="开始安装",Location=new Point(456,276),Size=new Size(124,38),BackColor=Color.FromArgb(20,125,112),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};install.Click+=InstallClick;Controls.Add(install);
+        setDefault=new CheckBox{Text="安装后设置 .md 默认打开方式（需在 Windows 中确认）",Checked=register,Visible=register,AutoSize=true,Location=new Point(30,270)};Controls.Add(setDefault);
+        setDefault.CheckedChanged+=delegate{if(complete)UpdateCompletionStatus();};
+        launch=new CheckBox{Text="安装完成后启动墨阅",Checked=true,AutoSize=true,Location=new Point(30,319)};Controls.Add(launch);
+        install=new Button{Text="开始安装",Location=new Point(456,309),Size=new Size(124,38),BackColor=Color.FromArgb(20,125,112),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};install.Click+=InstallClick;Controls.Add(install);
         FormClosing+=delegate(object s,FormClosingEventArgs e){if(active)e.Cancel=true;};
     }
     private async void InstallClick(object sender,EventArgs e) {
-        if(complete){Close();return;}active=true;install.Enabled=browse.Enabled=target.Enabled=launch.Enabled=false;
+        if(complete){FinishInstall();return;}active=true;install.Enabled=browse.Enabled=target.Enabled=launch.Enabled=setDefault.Enabled=false;
         try {
             var directory=target.Text;await Task.Run(()=>Setup.Install(directory,register,(p,s)=>BeginInvoke(new Action(()=>{progress.Value=Math.Min(100,p);status.Text=s;}))));
-            complete=true;status.Text="安装完成。可从快捷方式启动，也可在 Windows 中设为 .md 默认打开程序。";install.Text="完成";
-            if(launch.Checked)Process.Start(new ProcessStartInfo(Path.Combine(directory,"Inkstone.exe")){UseShellExecute=true});
-        }catch(Exception ex){status.Text="安装未完成："+ex.Message;MessageBox.Show(this,ex.Message,"安装未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);browse.Enabled=target.Enabled=launch.Enabled=true;}
-        finally{active=false;install.Enabled=true;}
+            complete=true;UpdateCompletionStatus();install.Text="完成";
+        }catch(Exception ex){status.Text="安装未完成："+ex.Message;MessageBox.Show(this,ex.Message,"安装未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);browse.Enabled=target.Enabled=true;}
+        finally{active=false;install.Enabled=launch.Enabled=setDefault.Enabled=true;}
+    }
+    private void UpdateCompletionStatus() {
+        status.Text=register&&setDefault.Checked?"安装完成。点击“完成”后打开 Windows 默认应用设置，将 .md 的打开方式选为“墨阅 Markdown”。":"安装完成。点击“完成”结束安装。";
+    }
+    private void FinishInstall() {
+        // Keep failures in post-install actions separate from installation status.
+        if(launch.Checked&&!launched)try { Process.Start(new ProcessStartInfo(Path.Combine(target.Text,"Inkstone.exe")){UseShellExecute=true});launched=true; }
+        catch(Exception ex) { MessageBox.Show(this,"墨阅已安装，但未能启动："+ex.Message,"安装完成",MessageBoxButtons.OK,MessageBoxIcon.Information); }
+        // Request Settings after starting the application so it can take focus.
+        if(register&&setDefault.Checked) {
+            try { FileAssociations.OpenSettings(); }
+            catch(Exception ex) { status.Text="墨阅已安装，默认打开方式尚未设置。";MessageBox.Show(this,"无法打开 Windows 默认应用设置："+ex.Message+"\n\n可右键 .md 文件 → 打开方式 → 墨阅 Markdown，并选择始终使用。","设置默认打开方式",MessageBoxButtons.OK,MessageBoxIcon.Information);return; }
+        }
+        Close();
     }
 }
 }

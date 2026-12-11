@@ -20,5 +20,5 @@ public static class Paths
 {
     public static string UserData => Environment.GetEnvironmentVariable("INKSTONE_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Inkstone", "Data");
     public static string Web => Path.Combine(AppContext.BaseDirectory, "Web");
-    public static string Pandoc => Path.Combine(AppContext.BaseDirectory, "Tools", "pandoc", "pandoc.exe");
+    public static string Pandoc => InkstoneSetup.OnDemandComponents.PandocPath(AppContext.BaseDirectory);
 }

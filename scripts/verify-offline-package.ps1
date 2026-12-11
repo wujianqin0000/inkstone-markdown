@@ -1,4 +1,4 @@
-param([string]$Version='1.0.7')
+param([string]$Version='1.0.8')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $setup=Join-Path $PWD "dist\墨阅Markdown-$Version-安装程序.exe"

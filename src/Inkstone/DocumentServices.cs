@@ -101,8 +101,13 @@ public sealed class ExportService
     }
     public Task SaveHtmlAsync(string path, RenderSnapshot snapshot, string title) => DocumentFiles.WriteAtomicAsync(path, Html(snapshot, title), new UTF8Encoding(false));
 
-    public async Task<ExportResult> SaveWordAsync(string path, string source, RenderSnapshot snapshot)
+    public async Task<ExportResult> SaveWordAsync(string path, string source, RenderSnapshot snapshot, IProgress<string>? preparation = null)
     {
+        if (InkstoneSetup.OnDemandComponents.Enabled(AppContext.BaseDirectory))
+        {
+            await Task.Run(() => InkstoneSetup.OnDemandComponents.EnsurePandoc(AppContext.BaseDirectory, (_, message) => preparation?.Report(message), CancellationToken.None));
+            preparation?.Report("正在生成可编辑的 Word 文件，请稍候…");
+        }
         if (!File.Exists(Paths.Pandoc)) throw new FileNotFoundException("缺少本地 Word 转换组件，请重新安装墨阅。", Paths.Pandoc);
         var temp = Path.Combine(Paths.UserData, "Export", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temp);
         var warnings = new List<string>(snapshot.Warnings);

@@ -14,6 +14,7 @@ internal static class Launcher {
         return result+new string('\\',backslashes*2)+"\"";
     }
     [STAThread]private static int Main(string[] args) {
+        Application.EnableVisualStyles();
         var app=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         try {
             if(RecoverPending(app,args))return 0;
@@ -31,7 +32,7 @@ internal static class Launcher {
     private static string Resolve(string app,bool forcePrivate) {
         using(var gate=new Mutex(false,@"Local\InkstoneRuntime-"+RuntimeSupport.Hash(Path.Combine(app,"Inkstone.App.exe")).Substring(0,16))) {
             bool entered=false;
-            try{try{entered=gate.WaitOne(300000);}catch(AbandonedMutexException){entered=true;}if(!entered)throw new IOException("运行环境正在准备，请稍后重试。");var runtime=RuntimeSupport.Resolve(app,forcePrivate);RuntimeSupport.RegisterPreparedRuntime(app,runtime);return runtime;}
+            try{try{entered=gate.WaitOne(300000);}catch(AbandonedMutexException){entered=true;}if(!entered)throw new IOException("运行环境正在准备，请稍后重试。");var runtime=OnDemandPreparation.Resolve(app,forcePrivate);RuntimeSupport.RegisterPreparedRuntime(app,runtime);return runtime;}
             finally{if(entered)gate.ReleaseMutex();}
         }
     }

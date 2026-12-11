@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using InkstoneSetup;
 
 internal static class Uninstall {
     private const string Marker=".inkstone-install", Manifest=".inkstone-files.txt";
@@ -44,8 +45,7 @@ internal static class Uninstall {
         if(marker.Contains("registered")){
             const string product=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkstone";
             bool owns=false;using(var key=Registry.CurrentUser.OpenSubKey(product))owns=key!=null&&string.Equals(key.GetValue("InstallLocation") as string,root,StringComparison.OrdinalIgnoreCase);
-            if(owns){Registry.CurrentUser.DeleteSubKeyTree(product,false);Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Inkstone.Markdown",false);Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Applications\Inkstone.exe",false);
-                foreach(var ext in new[]{".md",".markdown"})using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Classes\"+ext+@"\OpenWithProgids",true))if(key!=null)key.DeleteValue("Inkstone.Markdown",false);
+            if(owns){Registry.CurrentUser.DeleteSubKeyTree(product,false);FileAssociations.Unregister(Registry.CurrentUser,exe);
                 var desktop=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"墨阅 Markdown.lnk");if(File.Exists(desktop))File.Delete(desktop);
                 var menu=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"墨阅 Markdown");foreach(var name in new[]{"墨阅 Markdown.lnk","卸载墨阅.lnk"}){var file=Path.Combine(menu,name);if(File.Exists(file))File.Delete(file);}if(Directory.Exists(menu)&&!Directory.EnumerateFileSystemEntries(menu).Any())Directory.Delete(menu);
             }

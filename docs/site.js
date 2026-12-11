@@ -58,7 +58,13 @@
       if (release.draft || release.prerelease || !tag || !url || url.origin !== 'https://github.com' || !url.pathname.startsWith(expectedPath) || url.search || url.hash || url.username || url.password || !Number.isSafeInteger(installer.size) || installer.size <= 0) throw new Error('Unexpected release information');
       document.querySelectorAll('[data-download]').forEach(link => {link.href = url.href; link.setAttribute('aria-label', `下载墨阅 ${tag} Windows x64 安装包`);});
       document.querySelectorAll('[data-release-version]').forEach(item => item.textContent = tag.startsWith('v') ? tag : 'v' + tag);
-      document.querySelector('[data-release-size]').textContent = `${(installer.size / 1024 / 1024).toFixed(1)} MiB · 完整离线包`;
+      const online = assets.some(asset => asset.name === `Inkstone-Core-${tag.replace(/^v/, '')}-x64.zip`);
+      const size = online && installer.size < 1048576 ? `${(installer.size / 1024).toFixed(0)} KB` : `${(installer.size / 1024 / 1024).toFixed(1)} MiB`;
+      document.querySelector('[data-release-size]').textContent = `${size} · ${online ? '在线安装器' : '完整离线包'}`;
+      document.querySelectorAll('[data-install-kind]').forEach(item => item.textContent = online ? '组件按需下载' : '完整离线安装');
+      document.querySelectorAll('[data-install-description]').forEach(item => item.textContent = online ? '在线安装器下载核心程序，缺少的阅读运行环境在首次启动时准备，Word 组件在首次导出 Word 时下载。已有组件会复用，后续可离线使用。' : '安装包包含完整离线运行组件。已经安装墨阅？在软件中检查更新，常规升级只下载变化的文件。');
+      document.querySelectorAll('[data-install-faq]').forEach(item => item.textContent = online ? '支持 Windows 10 / 11 x64。在线安装器需要联网下载核心程序；缺少的阅读环境和 Word 组件在使用时下载，组件准备好后可离线使用。历史完整离线版本仍可在发布记录中找到。' : '目前提供 Windows 10 / 11 的 64 位（x64）安装版。完整安装包包含所需的运行组件，安装时不必联网补齐依赖。暂不提供 macOS、Linux 或 ARM64 专用安装包。');
+      if (online) document.querySelector('[data-release-status]').textContent = '安装及首次准备缺少的组件时需要联网。已有旧版可在软件内检查更新。';
     } catch {
       document.querySelectorAll('[data-download]').forEach(link => link.href = releasePage);
       document.querySelector('[data-release-status]').textContent = '点击下载进入 GitHub 最新版本页，选择 Setup-x64.exe 安装包。';

@@ -1,7 +1,13 @@
-param([string]$Version = '1.0.7', [switch]$SkipPublish)
+param([string]$Version = '1.0.8', [switch]$SkipPublish, [switch]$Online, [string]$OnlineOutputRoot='')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be major.minor.patch' }
+if($Online){
+    if($SkipPublish){throw 'Online builds require rebuilding the core'}
+    $options=@{Version=$Version};if($OnlineOutputRoot){$options.OutputRoot=$OnlineOutputRoot}
+    & $PSScriptRoot\package-online.ps1 @options
+    return
+}
 New-Item -ItemType Directory -Path 'dist','artifacts\packaging','artifacts\AppShared' -Force | Out-Null
 & $PSScriptRoot\build-brand-assets.ps1
 & node scripts/fetch-7zip.mjs
@@ -40,7 +46,7 @@ $brandIcon=Join-Path $PWD 'assets\brand\inkstone.ico'
 $winManifest=Join-Path $PWD 'installer\app.manifest'
 & $PSScriptRoot\compile-launcher.ps1
 & $PSScriptRoot\compile-updater.ps1
-& $compiler /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/win32icon:$brandIcon" "/win32manifest:$winManifest" "/out:$(Join-Path $PWD 'artifacts\AppShared\Uninstall.exe')" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PWD 'installer\Uninstall.cs')
+& $compiler /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/win32icon:$brandIcon" "/win32manifest:$winManifest" "/out:$(Join-Path $PWD 'artifacts\AppShared\Uninstall.exe')" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PWD 'installer\Uninstall.cs') (Join-Path $PWD 'installer\FileAssociations.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compile failed' }
 $pandocHash=(Get-FileHash -LiteralPath artifacts/AppShared/Tools/pandoc/pandoc.exe -Algorithm SHA256).Hash.ToLowerInvariant()
 $runtimeFingerprint=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("INKSTONE-RUNTIME-1|10.0.9|$runtimeHash|$decoderHash|$pandocHash"))).ToLowerInvariant()

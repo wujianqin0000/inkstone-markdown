@@ -344,7 +344,7 @@ public partial class MainWindow : Window
                 var warnings = snapshot.Warnings;
                 if (format == "html") await exporter!.SaveHtmlAsync(dialog.FileName, snapshot, Path.GetFileNameWithoutExtension(filePath ?? "文档"));
                 else if (format == "pdf") await preview.SavePdfAsync(dialog.FileName, pdfLandscape);
-                else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot)).Warnings;
+                else warnings = (await exporter!.SaveWordAsync(dialog.FileName, source, snapshot, new Progress<string>(UpdateExportStage))).Warnings;
                 EndExportNotice(warnings.Length == 0 ? format.ToUpperInvariant() + " 导出完成" : $"{format.ToUpperInvariant()} 已导出，含 {warnings.Length} 项提示", dialog.FileName, dialog.FileName);
                 Status.Text = warnings.Length == 0 ? "已导出 · " + dialog.FileName : $"已导出（含 {warnings.Length} 项提示，请检查）· {dialog.FileName}";
                 if (warnings.Length > 0) MessageBox.Show(this, "文件已生成，但含以下问题：\n\n" + string.Join("\n\n", warnings), "导出含提示", MessageBoxButton.OK, MessageBoxImage.Warning);

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace InkstoneSetup {
@@ -70,9 +71,10 @@ internal static class RuntimeSupport {
         using(source)using(var output=File.Create(path))source.CopyTo(output);
         if(Hash(path)!=expected)throw new IOException("离线运行组件校验失败，请重新下载安装包。");
     }
-    internal static string Resolve(string app,bool forcePrivate) {
+    internal static string Resolve(string app,bool forcePrivate,Action<int,string> report=null,CancellationToken cancellation=default(CancellationToken)) {
         var root=forcePrivate?null:GlobalRoots().FirstOrDefault(candidate=>Compatible(candidate)&&Probe(Path.Combine(app,"Inkstone.App.exe"),candidate));
-        if(root==null)root=EnsurePrivate(app);
+        if(root==null)root=EnsurePrivate(app,report,cancellation,forcePrivate);
+        cancellation.ThrowIfCancellationRequested();
         WriteMode(app,root);return root;
     }
     private static void WriteMode(string app,string root) {
@@ -85,6 +87,7 @@ internal static class RuntimeSupport {
         var result=new List<string>{SupportFolder+"\\7zr.exe",ModeFile};
         if(File.Exists(Archive(app)))result.Add(SupportFolder+"\\desktop.7z");
         if(string.Equals(root,Child(app,PrivateFolder),StringComparison.OrdinalIgnoreCase)) {
+            if(File.Exists(Child(root,".inkstone-ready")))result.Add(PrivateFolder+"\\.inkstone-ready");
             result.Add(PrivateFolder+"\\runtime-files.sha256");
             foreach(var line in File.ReadAllLines(Child(root,"runtime-files.sha256"))) {
                 var parts=line.Split('|');if(parts.Length!=2)throw new IOException("运行组件清单无效。");
@@ -93,39 +96,51 @@ internal static class RuntimeSupport {
         }
         return result;
     }
-    private static string EnsurePrivate(string app) {
+    private static bool RuntimeFilesValid(string root) {
+        var manifest=Child(root,"runtime-files.sha256");if(!File.Exists(manifest))return false;
+        try{foreach(var line in File.ReadAllLines(manifest)){var parts=line.Split('|');if(parts.Length!=2||!File.Exists(Child(root,parts[1]))||Hash(Child(root,parts[1]))!=parts[0])return false;}return new FileInfo(manifest).Length>0;}catch(IOException){return false;}
+    }
+    private static string EnsurePrivate(string app,Action<int,string> report=null,CancellationToken cancellation=default(CancellationToken),bool repair=false) {
         var root=Child(app,PrivateFolder);
-        if(Compatible(root)&&File.Exists(Child(root,"runtime-files.sha256"))) { if(File.Exists(Archive(app)))File.Delete(Archive(app));return root; }
-        if(!File.Exists(Archive(app))||Hash(Archive(app))!=BuildInfo.RuntimeSha256||!File.Exists(Decoder(app))||Hash(Decoder(app))!=BuildInfo.DecoderSha256)throw new IOException("本机缺少兼容运行环境，离线备用组件也不完整。请重新运行完整安装包进行修复。");
+        var ready=Child(root,".inkstone-ready");
+        if(Compatible(root)&&File.Exists(Child(root,"runtime-files.sha256"))&&((!repair&&File.Exists(ready)&&File.ReadAllText(ready)==BuildInfo.RuntimeSha256)||RuntimeFilesValid(root))) {
+            cancellation.ThrowIfCancellationRequested();if(!File.Exists(ready)||File.ReadAllText(ready)!=BuildInfo.RuntimeSha256)File.WriteAllText(ready,BuildInfo.RuntimeSha256);
+            if(File.Exists(Archive(app)))File.Delete(Archive(app));return root;
+        }
+        if(!File.Exists(Archive(app))||Hash(Archive(app))!=BuildInfo.RuntimeSha256||!File.Exists(Decoder(app))||Hash(Decoder(app))!=BuildInfo.DecoderSha256) {
+            if(!OnDemandComponents.Enabled(app))throw new IOException("本机缺少兼容运行环境，离线备用组件也不完整。请重新运行完整安装包进行修复。");
+            OnDemandComponents.PrepareRuntime(app,report,cancellation);
+            if(Hash(Archive(app))!=BuildInfo.RuntimeSha256||Hash(Decoder(app))!=BuildInfo.DecoderSha256)throw new IOException("按需运行组件与当前程序不兼容。");
+        }
         var staging=Child(app,".runtime-prepare-"+Guid.NewGuid().ToString("N"));
         try {
             using(var process=Process.Start(new ProcessStartInfo(Decoder(app),"x \""+Archive(app)+"\" -o\""+staging+"\" -y -bso0 -bsp0"){UseShellExecute=false,CreateNoWindow=true})) {
-                if(!process.WaitForExit(300000)){try{process.Kill();process.WaitForExit();}catch{}throw new IOException("离线运行环境准备超时，请重试。");}
-                if(process.ExitCode!=0)throw new IOException("离线运行环境解压失败，请重新下载安装包。");
+                if(report!=null)report(-1,"正在解压并校验阅读运行环境…");
+                OnDemandComponents.Wait(process,cancellation);
             }
             if(!Compatible(staging))throw new IOException("离线运行环境不完整。");
             var manifest=Child(staging,"runtime-files.sha256");
             foreach(var line in File.ReadAllLines(manifest)){
+                cancellation.ThrowIfCancellationRequested();
                 var parts=line.Split('|');if(parts.Length!=2||Hash(Child(staging,parts[1]))!=parts[0])throw new IOException("离线运行环境文件校验失败。");
             }
             Directory.CreateDirectory(root);
+            if(File.Exists(ready))File.Delete(ready);
             foreach(var source in Directory.GetFiles(staging,"*",SearchOption.AllDirectories)){
+                cancellation.ThrowIfCancellationRequested();
                 var relative=source.Substring(staging.Length+1);var destination=Child(root,relative);Directory.CreateDirectory(Path.GetDirectoryName(destination));File.Copy(source,destination,true);
             }
+            cancellation.ThrowIfCancellationRequested();File.WriteAllText(ready,BuildInfo.RuntimeSha256);
             File.Delete(Archive(app));return root;
         } finally { if(Directory.Exists(staging)){Child(app,Path.GetFileName(staging));Directory.Delete(staging,true);} }
     }
     internal static void RegisterPreparedRuntime(string app,string root) {
-        var manifest=Child(app,".inkstone-files.txt");var hashFile=Child(app,".inkstone-hashes.txt");
-        if(!File.Exists(Child(app,".inkstone-install"))||!File.Exists(manifest)||!File.Exists(hashFile))return;
-        var files=new HashSet<string>(File.ReadAllLines(manifest),StringComparer.OrdinalIgnoreCase);
-        var hashes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var line in File.ReadAllLines(hashFile)){var parts=line.Split('|');if(parts.Length==2)hashes[parts[0]]=parts[1];}
-        bool changed=false;
-        foreach(var file in OwnedFiles(app,root)){if(files.Add(file)||!hashes.ContainsKey(file)){hashes[file]=Hash(Child(app,file));changed=true;}}
-        if(!changed)return;
-        File.WriteAllLines(hashFile,hashes.Select(p=>p.Key+"|"+p.Value.ToUpperInvariant()).ToArray());
-        File.WriteAllLines(manifest,files.OrderBy(s=>s).ToArray());
+        OnDemandComponents.RegisterOwned(app,OwnedFiles(app,root).Select(file=>Child(app,file)).Where(File.Exists));
+    }
+    internal static List<string> PreservePreparedRuntime(string app) {
+        var root=Child(app,PrivateFolder);
+        if(Compatible(root)&&File.Exists(Child(root,"runtime-files.sha256")))return OwnedFiles(app,root).Where(file=>file!=SupportFolder+"\\desktop.7z"&&File.Exists(Child(app,file))).ToList();
+        return new List<string>();
     }
 }
 }
