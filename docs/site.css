@@ -7,3 +7,10 @@
 [data-paper-title]{white-space:pre-line}
 @media(max-width:520px){.hero-actions{gap:10px}.hero-actions .text-link{white-space:nowrap}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* Keep verified installer size visible beside both download entries. */
+.download-meta{flex-wrap:wrap;align-items:center;row-gap:8px}
+.download-meta [data-release-size]{color:var(--green);font-weight:700;background:#e8eee2;border:1px solid #d8e2d1;border-radius:5px;padding:2px 8px}
+.hero-download-note{font-size:11px;line-height:1.8;color:var(--muted);margin:-13px 0 25px;max-width:450px}
+.download-details [data-release-size]{font-size:12px;font-weight:700;color:#fff}
+@media(max-width:1020px){.hero-download-note{margin-inline:auto}}
