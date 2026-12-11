@@ -37,9 +37,16 @@ public partial class MainWindow : Window
     private UpdateManifest? startupUpdate;
     private bool pdfLandscape;
 
-    public MainWindow(string[] args)
+    public MainWindow(string[] args):this(args,
+        () => InkstoneSetup.FileAssociations.IsDefault(Path.Combine(AppContext.BaseDirectory,"Inkstone.exe")),
+        () => InkstoneSetup.FileAssociations.TryMakeDefault(Path.Combine(AppContext.BaseDirectory,"Inkstone.exe")),
+        InkstoneSetup.FileAssociations.OpenSettings){}
+    internal MainWindow(string[] args,Func<bool> queryDefault,Func<bool> makeDefault,Action openDefaultSettings)
     {
+        queryDefaultAssociation=queryDefault;makeDefaultAssociation=makeDefault;openAssociationSettings=openDefaultSettings;
         this.args = args; InitializeComponent(); SetEditingMode(false, false);
+        Activated += async (_, _) => await RefreshDefaultAssociationAsync();
+        Closed += (_, _) => defaultAssociationClosed=true;
         if (args.Contains("--verify") || args.Contains("--verify-modes") || args.Contains("--verify-editor")) ShowActivated = false;
         if (args.Contains("--update-probe")) { ShowActivated = false; ShowInTaskbar = false; Opacity = 0; }
         debounce.Tick += async (_, _) => { debounce.Stop(); if (!busy) await RefreshPreviewAsync(); };
@@ -203,10 +210,10 @@ public partial class MainWindow : Window
     private async Task RunAsync(Func<Task> action)
     {
         if (busy || !initialized) return;
-        busy = true; debounce.Stop(); ExportButtons.IsEnabled = ModeControls.IsEnabled = false; UndoMenu.IsEnabled = RedoMenu.IsEnabled = false; Editor.IsReadOnly = true;
+        busy = true; debounce.Stop(); ExportButtons.IsEnabled = ModeControls.IsEnabled = DefaultAssociationButton.IsEnabled = false; UndoMenu.IsEnabled = RedoMenu.IsEnabled = false; Editor.IsReadOnly = true;
         try { await action(); }
         catch (Exception ex) { Status.Text = "操作未完成"; MessageBox.Show(this, ex.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Error); }
-        finally { busy = false; ExportButtons.IsEnabled = ModeControls.IsEnabled = true; Editor.IsReadOnly = !editing; UndoMenu.IsEnabled = RedoMenu.IsEnabled = editing; UpdateCursor(); }
+        finally { busy = false; ExportButtons.IsEnabled = ModeControls.IsEnabled = true; DefaultAssociationButton.IsEnabled=!defaultAssociationAction; Editor.IsReadOnly = !editing; UndoMenu.IsEnabled = RedoMenu.IsEnabled = editing; UpdateCursor(); }
     }
     private async void Open_Click(object sender, RoutedEventArgs e)
     {

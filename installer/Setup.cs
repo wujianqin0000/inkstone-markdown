@@ -165,8 +165,11 @@ internal static class Setup {
 }
 
 internal sealed class SetupForm:Form {
-    private TextBox target;private Button install,browse;private Label status;private ProgressBar progress;private CheckBox launch,setDefault;private bool active,complete,launched;private bool register;
-    internal SetupForm(string directory,bool register) {
+    private TextBox target;private Button install,browse;private Label status;private ProgressBar progress;private CheckBox launch,setDefault;private bool active,complete,launched,defaultApplied;private bool register;
+    private readonly Func<string,bool> makeDefault;private readonly Action openDefaultSettings;
+    internal SetupForm(string directory,bool register):this(directory,register,FileAssociations.TryMakeDefault,FileAssociations.OpenSettings){}
+    internal SetupForm(string directory,bool register,Func<string,bool> makeDefault,Action openDefaultSettings) {
+        this.makeDefault=makeDefault;this.openDefaultSettings=openDefaultSettings;
         this.register=register;Text="安装墨阅 Markdown";ClientSize=new Size(610,375);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.FromArgb(245,247,245);
         Icon=Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         using(var logoStream=Assembly.GetExecutingAssembly().GetManifestResourceStream("logo")){if(logoStream!=null)using(var logo=Image.FromStream(logoStream)){Controls.Add(new PictureBox{Image=new Bitmap(logo),SizeMode=PictureBoxSizeMode.Zoom,Location=new Point(24,22),Size=new Size(72,72)});}}
@@ -177,7 +180,7 @@ internal sealed class SetupForm:Form {
         browse=new Button{Text="浏览…",Location=new Point(495,146),Size=new Size(85,30)};browse.Click+=delegate{using(var dialog=new FolderBrowserDialog{SelectedPath=target.Text,Description="选择墨阅安装文件夹"})if(dialog.ShowDialog(this)==DialogResult.OK)target.Text=Path.Combine(dialog.SelectedPath,"Inkstone");};Controls.Add(browse);
         status=new Label{Text=Setup.Online?"安装时联网下载核心程序；阅读环境和 Word 组件在需要时下载。":"附带本地转换组件和离线阅读环境，升级保留文档与设置。",Location=new Point(30,195),Size=new Size(550,44)};Controls.Add(status);
         progress=new ProgressBar{Location=new Point(30,242),Size=new Size(550,7)};Controls.Add(progress);
-        setDefault=new CheckBox{Text="安装后设置 .md 默认打开方式（需在 Windows 中确认）",Checked=register,Visible=register,AutoSize=true,Location=new Point(30,270)};Controls.Add(setDefault);
+        setDefault=new CheckBox{Text="安装后尝试设为 .md 默认程序（未生效时需确认）",Checked=register,Visible=register,AutoSize=true,Location=new Point(30,270)};Controls.Add(setDefault);
         setDefault.CheckedChanged+=delegate{if(complete)UpdateCompletionStatus();};
         launch=new CheckBox{Text="安装完成后启动墨阅",Checked=true,AutoSize=true,Location=new Point(30,319)};Controls.Add(launch);
         install=new Button{Text="开始安装",Location=new Point(456,309),Size=new Size(124,38),BackColor=Color.FromArgb(20,125,112),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};install.Click+=InstallClick;Controls.Add(install);
@@ -186,21 +189,26 @@ internal sealed class SetupForm:Form {
     private async void InstallClick(object sender,EventArgs e) {
         if(complete){FinishInstall();return;}active=true;install.Enabled=browse.Enabled=target.Enabled=launch.Enabled=setDefault.Enabled=false;
         try {
-            var directory=target.Text;await Task.Run(()=>Setup.Install(directory,register,(p,s)=>BeginInvoke(new Action(()=>{progress.Value=Math.Min(100,p);status.Text=s;}))));
+            var directory=target.Text;var wantsDefault=register&&setDefault.Checked;
+            await Task.Run(()=>{Setup.Install(directory,register,(p,s)=>BeginInvoke(new Action(()=>{progress.Value=Math.Min(100,p);status.Text=s;})));if(wantsDefault)BeginInvoke(new Action(()=>{status.Text="正在设置并检查 .md 实际默认打开方式…";}));PrepareDefaultAssociation(directory,wantsDefault);});
             complete=true;UpdateCompletionStatus();install.Text="完成";
         }catch(Exception ex){status.Text="安装未完成："+ex.Message;MessageBox.Show(this,ex.Message,"安装未完成",MessageBoxButtons.OK,MessageBoxIcon.Error);browse.Enabled=target.Enabled=true;}
-        finally{active=false;install.Enabled=launch.Enabled=setDefault.Enabled=true;}
+        finally{active=false;install.Enabled=launch.Enabled=true;setDefault.Enabled=!complete;}
+    }
+    internal void PrepareDefaultAssociation(string directory,bool requested) {
+        defaultApplied=false;
+        if(register&&requested)try{defaultApplied=makeDefault(Path.Combine(directory,"Inkstone.exe"));}catch{defaultApplied=false;}
     }
     private void UpdateCompletionStatus() {
-        status.Text=register&&setDefault.Checked?"安装完成。点击“完成”后打开 Windows 默认应用设置，将 .md 的打开方式选为“墨阅 Markdown”。":"安装完成。点击“完成”结束安装。";
+        status.Text=register&&setDefault.Checked?(defaultApplied?"安装完成。已确认 .md 默认使用墨阅打开。":"安装完成。.md 默认关联尚未生效，点击“完成”后在 Windows 设置中确认使用墨阅。"):"安装完成。点击“完成”结束安装。";
     }
     private void FinishInstall() {
         // Keep failures in post-install actions separate from installation status.
         if(launch.Checked&&!launched)try { Process.Start(new ProcessStartInfo(Path.Combine(target.Text,"Inkstone.exe")){UseShellExecute=true});launched=true; }
         catch(Exception ex) { MessageBox.Show(this,"墨阅已安装，但未能启动："+ex.Message,"安装完成",MessageBoxButtons.OK,MessageBoxIcon.Information); }
         // Request Settings after starting the application so it can take focus.
-        if(register&&setDefault.Checked) {
-            try { FileAssociations.OpenSettings(); }
+        if(register&&setDefault.Checked&&!defaultApplied) {
+            try { openDefaultSettings(); }
             catch(Exception ex) { status.Text="墨阅已安装，默认打开方式尚未设置。";MessageBox.Show(this,"无法打开 Windows 默认应用设置："+ex.Message+"\n\n可右键 .md 文件 → 打开方式 → 墨阅 Markdown，并选择始终使用。","设置默认打开方式",MessageBoxButtons.OK,MessageBoxIcon.Information);return; }
         }
         Close();

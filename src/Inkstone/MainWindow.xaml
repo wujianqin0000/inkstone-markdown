@@ -19,13 +19,16 @@
     </StackPanel>
    </Grid>
   </Border>
-  <Menu Grid.Row="1" Background="#F5F7F5" Foreground="#40564A" Padding="10,0">
+  <DockPanel Grid.Row="1" Background="#F5F7F5">
+   <Button x:Name="DefaultAssociationButton" DockPanel.Dock="Right" Content="设为 .md 默认程序" Click="DefaultAssociation_Click" Visibility="Collapsed" VerticalAlignment="Center" FontSize="11" Padding="10,3" Margin="8,0,18,0" Foreground="#176550" ToolTip="尝试设为 Markdown 默认打开程序，未生效时打开 Windows 设置确认"/>
+  <Menu Background="#F5F7F5" Foreground="#40564A" Padding="10,0">
    <MenuItem Header="文件"><MenuItem Header="新建" InputGestureText="Ctrl+N" Click="New_Click"/><MenuItem Header="打开…" InputGestureText="Ctrl+O" Click="Open_Click"/><Separator/><MenuItem Header="保存" InputGestureText="Ctrl+S" Click="Save_Click"/><MenuItem Header="另存为…" InputGestureText="Ctrl+Shift+S" Click="SaveAs_Click"/><Separator/><MenuItem Header="退出" Click="Exit_Click"/></MenuItem>
    <MenuItem Header="编辑"><MenuItem x:Name="UndoMenu" Header="撤销" IsEnabled="False" InputGestureText="Ctrl+Z" Command="ApplicationCommands.Undo" CommandTarget="{Binding ElementName=Editor}"/><MenuItem x:Name="RedoMenu" Header="重做" IsEnabled="False" InputGestureText="Ctrl+Y" Command="ApplicationCommands.Redo" CommandTarget="{Binding ElementName=Editor}"/><Separator/><MenuItem Header="查找…" InputGestureText="Ctrl+F" Click="Find_Click"/></MenuItem>
    <MenuItem Header="视图"><MenuItem Header="切换阅读／编辑模式" InputGestureText="F2" Click="ToggleMode_Click"/><Separator/><MenuItem Header="放大" InputGestureText="Ctrl++" Click="ZoomIn_Click"/><MenuItem Header="缩小" InputGestureText="Ctrl+-" Click="ZoomOut_Click"/><MenuItem Header="恢复缩放" InputGestureText="Ctrl+0" Click="ZoomReset_Click"/></MenuItem>
    <MenuItem Header="更新"><MenuItem Header="检查更新…" Click="Update_Click"/></MenuItem>
    <MenuItem Header="帮助"><MenuItem Header="打开示例与使用说明" Click="Help_Click"/><MenuItem Header="查看当前文档提示" Click="Warnings_Click"/><MenuItem Header="关于墨阅" Click="About_Click"/></MenuItem>
   </Menu>
+  </DockPanel>
   <StackPanel Grid.Row="2">
    <Border x:Name="ExportNotice" Visibility="Collapsed" Background="#EAF3EE" BorderBrush="#CDE1D5" BorderThickness="0,1" Padding="18,12">
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

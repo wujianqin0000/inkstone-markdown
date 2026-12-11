@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Inkstone</AssemblyName>
     <RootNamespace>Inkstone</RootNamespace>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <ApplicationIcon>../../assets/brand/inkstone.ico</ApplicationIcon>
     <PublishTrimmed>false</PublishTrimmed>
     <!-- Original offline Windows 10 images can lack the CET updates required by .NET 9+. -->
@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../installer/OnDemandComponents.cs" Link="OnDemandComponents.cs" />
+    <Compile Include="../../installer/FileAssociations.cs" Link="FileAssociations.cs" />
     <Resource Include="../../assets/brand/inkstone-logo-256.png" Link="Assets/inkstone-logo.png" />
     <Resource Include="../../assets/brand/inkstone.ico" Link="Assets/inkstone.ico" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />

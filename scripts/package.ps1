@@ -1,4 +1,4 @@
-param([string]$Version = '1.0.8', [switch]$SkipPublish, [switch]$Online, [string]$OnlineOutputRoot='')
+param([string]$Version = '1.0.9', [switch]$SkipPublish, [switch]$Online, [string]$OnlineOutputRoot='')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be major.minor.patch' }
