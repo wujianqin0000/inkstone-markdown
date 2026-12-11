@@ -26,14 +26,10 @@ internal static class Updater {
     static void Log(string message){if(log!=null)File.AppendAllText(log,DateTime.UtcNow.ToString("O")+" "+message+Environment.NewLine);}
     static T Read<T>(string file){if(new FileInfo(file).Length>8*1024*1024)throw new IOException("更新清单过大。");return Json.Deserialize<T>(File.ReadAllText(file));}
     static void AtomicText(string file,string text){
-        var temporary=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){var bytes=new UTF8Encoding(false).GetBytes(text);stream.Write(bytes,0,bytes.Length);stream.Flush(true);}if(File.Exists(file))File.Replace(temporary,file,null);else File.Move(temporary,file);}
-        finally{if(File.Exists(temporary))File.Delete(temporary);}
+        UpdateFiles.Text(file,text,Log);
     }
     static void CopyAtomic(string source,string destination){
-        Directory.CreateDirectory(Path.GetDirectoryName(destination));var temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{using(var input=File.OpenRead(source))using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){input.CopyTo(output);output.Flush(true);}if(File.Exists(destination))File.Replace(temporary,destination,null);else File.Move(temporary,destination);}
-        finally{if(File.Exists(temporary))File.Delete(temporary);}
+        UpdateFiles.Copy(source,destination,Log);
     }
     static void CopyEntry(ZipArchiveEntry entry,Stream output,long expected){
         long count=0;var buffer=new byte[81920];using(var input=entry.Open()){int n;while((n=input.Read(buffer,0,buffer.Length))>0){count+=n;if(count>expected)throw new IOException("更新文件解压长度无效。");output.Write(buffer,0,n);}}
@@ -65,7 +61,7 @@ internal static class Updater {
     static string RegistryVersion(string target){using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkstone"))return key!=null&&Names.Equals(key.GetValue("InstallLocation") as string,target)?key.GetValue("DisplayVersion") as string:null;}
     static void WriteRegistry(string target,string version){if(RegistryVersion(target)==null||version==null)return;using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkstone",true))key.SetValue("DisplayVersion",version);}
     static void RemoveTree(string root,string relative){var folder=Child(root,relative);if(!Directory.Exists(folder))return;foreach(var entry in Directory.GetFileSystemEntries(folder)){var rel=entry.Substring(root.Length+1).Replace('\\','/');Child(root,rel);if(Directory.Exists(entry))RemoveTree(root,rel);else File.Delete(entry);}Directory.Delete(folder);}
-    static void Finish(string root,UpdateJournal journal){File.Delete(Child(root,Pending));try{RemoveTree(root,Control+"/"+journal.transaction);}catch(IOException){}catch(UnauthorizedAccessException){}}
+    static void Finish(string root,UpdateJournal journal){UpdateFiles.Delete(Child(root,Pending),Log);try{RemoveTree(root,Control+"/"+journal.transaction);}catch(IOException){}catch(UnauthorizedAccessException){}}
     static void Recover(string root){
         ValidateTarget(root);var pending=Child(root,Pending);if(!File.Exists(pending))return;
         var journal=Read<UpdateJournal>(pending);Guid id;if(!Guid.TryParseExact(journal.transaction,"N",out id))throw new IOException("更新恢复记录无效。");
@@ -74,7 +70,11 @@ internal static class Updater {
             foreach(var item in journal.files.Reverse()){
                 // Journal metadata includes installer ownership files in addition to package paths.
                 string destination=Child(root,item.path),backup=Child(root,Control+"/"+journal.transaction+"/backup/"+item.path);
-                if(item.existed){if(!File.Exists(backup)||RuntimeSupport.Hash(backup)!=item.sha256)throw new IOException("更新备份缺失或校验失败，已保留恢复记录。");CopyAtomic(backup,destination);}else if(File.Exists(destination))File.Delete(destination);
+                if(item.existed){if(!File.Exists(backup)||RuntimeSupport.Hash(backup)!=item.sha256)throw new IOException("更新备份缺失或校验失败，已保留恢复记录。");
+                    // A failed replacement can leave the original file untouched
+                    // and still locked. It already is the correct rollback result.
+                    if(!File.Exists(destination)||RuntimeSupport.Hash(destination)!=item.sha256)CopyAtomic(backup,destination);
+                }else if(File.Exists(destination))UpdateFiles.Delete(destination,Log);
             }
             WriteRegistry(root,journal.registryVersion);Log("ROLLBACK_COMPLETE");
         }else if(journal.phase!="preparing"&&journal.phase!="committed")throw new IOException("更新恢复状态无效。");
@@ -123,10 +123,10 @@ internal static class Updater {
             foreach(var file in changed.Values){var destination=Child(root,file.path);if(file.path!=StateFile&&!previous.ContainsKey(file.path)&&File.Exists(destination))throw new IOException("新程序文件与个人文件重名，已停止更新："+file.path);}
             var operations=changed.Keys.Concat(delta.deleted??new string[0]).Where(p=>!preserved.Contains(p)).Concat(new[]{".inkstone-files.txt",".inkstone-hashes.txt"}).Distinct(Names).ToArray();
             journal.files=operations.Select(p=>new BackupFile{path=p,existed=File.Exists(Child(root,p))}).ToArray();
-            foreach(var item in journal.files)if(item.existed){var source=Child(root,item.path);using(var test=File.Open(source,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){}var backup=Child(root,folder+"/backup/"+item.path);CopyAtomic(source,backup);item.sha256=RuntimeSupport.Hash(backup);}
+            foreach(var item in journal.files)if(item.existed){var source=Child(root,item.path);UpdateFiles.Retry(delegate{using(var test=File.Open(source,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){}},source,"prepare-backup",Log);var backup=Child(root,folder+"/backup/"+item.path);CopyAtomic(source,backup);item.sha256=RuntimeSupport.Hash(backup);}
             journal.phase="applying";AtomicText(Child(root,Pending),Json.Serialize(journal));Log("APPLYING");
             foreach(var file in changed.Values)if(!preserved.Contains(file.path))CopyAtomic(Child(root,folder+"/content/"+file.path),Child(root,file.path));
-            foreach(var file in delta.deleted??new string[0])if(!preserved.Contains(file)&&File.Exists(Child(root,file)))File.Delete(Child(root,file));
+            foreach(var file in delta.deleted??new string[0])if(!preserved.Contains(file)&&File.Exists(Child(root,file)))UpdateFiles.Delete(Child(root,file),Log);
             var owned=new HashSet<string>(File.ReadAllLines(Child(root,".inkstone-files.txt")),Names);
             var hashes=new Dictionary<string,string>(Names);foreach(var line in File.ReadAllLines(Child(root,".inkstone-hashes.txt"))){var parts=line.Split('|');if(parts.Length==2)hashes[parts[0]]=parts[1];}
             foreach(var file in delta.deleted??new string[0]){owned.Remove(file.Replace('/','\\'));hashes.Remove(file.Replace('/','\\'));}
@@ -137,7 +137,10 @@ internal static class Updater {
             var mode=File.ReadAllLines(Child(root,RuntimeSupport.ModeFile));if(mode.Length<2||!RuntimeSupport.Compatible(mode[1]))throw new IOException("运行库已改变，请使用完整更新。");
             Log("HEALTH_PROBE");using(var process=Process.Start(RuntimeSupport.Start(Child(root,"Inkstone.App.exe"),"--update-probe",mode[1]))){if(!process.WaitForExit(45000)){try{process.Kill();process.WaitForExit();}catch{}throw new IOException("新版启动检查超时。");}if(process.ExitCode!=0)throw new IOException("新版启动检查失败，正在恢复原版。");}
             WriteRegistry(root,plan.version);journal.phase="committed";AtomicText(Child(root,Pending),Json.Serialize(journal));Log("UPDATE_COMMITTED");Finish(root,journal);
-        }catch{Recover(root);throw;}
+        }catch(Exception updateError){
+            try{Recover(root);}catch(Exception recoveryError){Log("ROLLBACK_INCOMPLETE "+recoveryError.Message);throw new IOException("更新和恢复尚未完成，旧版备份已保留。请关闭占用文件的程序后重新打开墨阅。",new AggregateException(updateError,recoveryError));}
+            throw;
+        }
     }
     internal static string Quote(string value){var result="\"";int slashes=0;foreach(var c in value){if(c=='\\'){slashes++;continue;}result+=new string('\\',slashes*(c=='\"'?2:1));if(c=='\"')result+='\\';result+=c;slashes=0;}return result+new string('\\',slashes*2)+"\"";}
     [STAThread]static int Main(string[] args){

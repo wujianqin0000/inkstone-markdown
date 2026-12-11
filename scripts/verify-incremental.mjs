@@ -5,6 +5,8 @@ import path from 'node:path';
 
 // Uses real application binaries and the native updater, only in new artifacts folders.
 const root=path.resolve('artifacts/incremental-qa-'+Date.now()),checks=[];
+const overrideIndex=process.argv.indexOf('--updater');
+const updaterSource=overrideIndex<0?path.resolve('artifacts/AppShared/Inkstone.Updater.exe'):path.resolve(process.argv[overrideIndex+1]);
 await mkdir(root,{recursive:true});
 const version=JSON.parse(await readFile('package.json','utf8')).version;
 const parts=version.split('.').map(Number),futureVersion=`${parts[0]}.${parts[1]}.${parts[2]+2}`;
@@ -54,7 +56,7 @@ async function install(name){
  await writeFile(path.join(target,'Samples/异常提示验收.md'),'# 用户修改过的示例\n');return target;
 }
 async function snapshot(target){const names=(await readFile(path.join(target,'.inkstone-files.txt'),'utf8')).trim().split(/\r?\n/);const hashes={};for(const name of names)hashes[name]=await fileHash(path.join(target,name));return hashes;}
-const helper=path.join(root,'Updater.exe');await cp('artifacts/AppShared/Inkstone.Updater.exe',helper);
+const helper=path.join(root,'Updater.exe');await cp(updaterSource,helper);
 async function planFor(target,archive,name,restart=false,args=[]){const folder=path.join(root,'plans',name);await mkdir(folder,{recursive:true});const file=path.join(folder,'plan.json');const plan={target,archive,sha256:await fileHash(archive),fromVersion:version,version:futureVersion,parentId:0,parentStarted:0,restart,restartArguments:args,silent:true};await writeFile(file,JSON.stringify(plan));return file;}
 async function apply(target,archive,name,restart=false,args=[]){const plan=await planFor(target,archive,name,restart,args);return run(helper,['--apply',plan],{...env,INKSTONE_DATA_DIR:path.join(root,'profiles',name)});}
 const success=await install('成功更新'),restarted=path.join(root,'自动重启 窗口验收');
@@ -88,6 +90,38 @@ assert(await apply(privateTarget,universalReceipt.file,'private-runtime')===0,'i
 const privateExport=path.join(root,'private-export');
 assert(await run(path.join(privateTarget,'Inkstone.exe'),['--verify',path.resolve('samples/综合验收.md'),'--out',privateExport],{DOTNET_ROOT:'',DOTNET_ROOT_X64:'',INKSTONE_DATA_DIR:path.join(root,'profiles','private')})===0,'updated private-runtime installation exports all three formats without developer runtime variables');
 assert(await fileHash(path.join(privateRoot,'shared/Microsoft.NETCore.App/10.0.9/coreclr.dll'))===privateBefore,'private runtime is reused without modification or redundant reinstall');
+
+const fixtureIndex=process.argv.indexOf('--retry-fixture');
+if(fixtureIndex>=0){
+ const fixture=path.resolve(process.argv[fixtureIndex+1]);
+ for(const permanent of [false,true]){
+  const name=permanent?'persistent-replacement-lock':'temporary-replacement-lock',target=await install(name),before=await snapshot(target);
+  const control=path.join(root,'lock-controls',name);await mkdir(control,{recursive:true});
+  const ready=path.join(control,'ready'),held=path.join(control,'held'),release=path.join(control,'release');
+  const holder=spawn(fixture,[target,ready,held,release],{windowsHide:true,env:{...process.env,...env}});
+  const holderExited=new Promise(resolve=>holder.once('exit',resolve));
+  try{
+   await until(()=>exists(ready),'file-lock watcher ready');
+   const plan=await planFor(target,receipt.file,name),log=path.join(path.dirname(plan),'update.log');
+   const applying=run(helper,['--apply',plan],{...env,INKSTONE_DATA_DIR:path.join(root,'profiles',name)});
+   await until(()=>exists(held),'late replacement lock acquired');
+   const lockResult=await readFile(held,'utf8');if(lockResult.startsWith('ERROR'))throw Error(lockResult);
+   const lockedFile=path.join(target,'.inkstone-hashes.txt');
+   await until(async()=>await exists(log)&&(await readFile(log,'utf8')).split(/\r?\n/).some(s=>s.includes('FILE_RETRY operation=replace')&&s.includes(lockedFile)),'actual metadata replacement retry');
+   if(!permanent){await new Promise(resolve=>setTimeout(resolve,250));await writeFile(release,'release');}
+   const code=await applying,text=await readFile(log,'utf8');
+   if(permanent){
+    assert(code===1&&text.includes('FILE_RETRY_EXHAUSTED operation=replace')&&text.includes('ROLLBACK_COMPLETE'),'persistent replacement lock exhausts bounded retries and completes rollback while the lock remains held');
+    assert(JSON.stringify(await snapshot(target))===JSON.stringify(before)&&!await exists(path.join(target,'.inkstone-update/pending.json')),'late failure restores every original file and ownership record without losing recovery data');
+    assert((await readFile(path.join(target,'个人文档.md'),'utf8')).includes('必须保留'),'persistent replacement failure preserves personal documents');
+   }else{
+    assert(code===0&&text.includes('FILE_RETRY_SUCCEEDED operation=replace')&&text.includes('UPDATE_COMMITTED')&&!text.includes('ROLLBACK_COMPLETE'),'temporary replacement lock clears and the real update continues automatically without rollback or a second click');
+    assert(JSON.parse(await readFile(path.join(target,stateName),'utf8')).version===futureVersion,'automatic retry finishes the intended version change');
+    assert((await readFile(path.join(target,'个人文档.md'),'utf8')).includes('必须保留'),'automatic retry preserves personal documents');
+   }
+  }finally{await writeFile(release,'release');await holderExited;}
+ }
+}
 
 const extracted=path.join(root,'zip-content');assert(await run(native,['x',receipt.file,'-o'+extracted,'-y','-bso0','-bsp0'])===0,'update test payload extracted');
 async function entries(folder,prefix=''){const result=[];for(const entry of await readdir(folder,{withFileTypes:true})){const name=prefix+entry.name;if(entry.isDirectory())result.push(...await entries(path.join(folder,entry.name),name+'/'));else result.push({name,data:await readFile(path.join(folder,entry.name))});}return result;}
@@ -131,6 +165,6 @@ await until(()=>exists(path.join(recovered,'mode-report.json')),'application aft
 assert(JSON.stringify(await snapshot(interrupted))===JSON.stringify(beforeInterruption),'next launch after interruption automatically restores the complete old version');
 assert(JSON.parse(await readFile(path.join(recovered,'mode-report.json'),'utf8')).checks.length===14,'recovered application starts and passes all 14 window checks');
 assert(await fileHash(coreRuntime)===originalRuntime,'incremental updates and rollback never modify the system shared runtime');
-await writeFile(path.join(root,'report.json'),JSON.stringify({status:'passed',version,futureVersion,checks,incrementalBytes:receipt.bytes,changedFiles:receipt.changedFiles,root,exports,automaticRestartChecks:14,recoveryWindowChecks:14},null,2));
+await writeFile(path.join(root,'report.json'),JSON.stringify({status:'passed',version,futureVersion,checks,incrementalBytes:receipt.bytes,changedFiles:receipt.changedFiles,root,exports,updaterSource,updaterSha256:await fileHash(helper),automaticRestartChecks:14,recoveryWindowChecks:14},null,2));
 await writeFile('artifacts/latest-incremental-checks.json',JSON.stringify({status:'passed',root,checks:checks.length,incrementalBytes:receipt.bytes},null,2));
 console.log('Verified incremental update, restart, rollback and interruption recovery:',root);
