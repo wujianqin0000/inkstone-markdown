@@ -1,6 +1,5 @@
 using System.IO;
 using System.Net.Http;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -10,7 +9,6 @@ namespace Inkstone;
 public partial class MainWindow
 {
     private readonly DispatcherTimer shareTimer = new() { Interval = TimeSpan.FromMinutes(1) };
-    private string shareKey = "";
     private CancellationTokenSource? shareCancellation;
 
     private void UpdateShareBanner()
@@ -43,51 +41,43 @@ public partial class MainWindow
         ShareExpiry.Text = $"临时图片还剩 {left}，预计 {when} 到期。请及时转存，已有外链不受影响。";
     }
 
+
     private async void Share_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
-        if (TemporaryShare.IsShare(editorText)) throw new IOException("请从本地原稿重新分享，或先转存为本地文档。");
-        if (filePath == null || Dirty)
-        {
-            if (MessageBox.Show(this, "分享前需要先保存本地原稿。现在保存吗？", "在线分享", MessageBoxButton.OKCancel) != MessageBoxResult.OK ||
-                !await SaveAsync(false)) return;
-        }
-        if (!File.Exists(filePath) || File.GetLastWriteTimeUtc(filePath) != loadedWriteTimeUtc)
-            throw new IOException("原稿已在外部更改或移动，请重新打开后分享。");
-        await RefreshPreviewAsync();
-        if (renderedText != editorText) throw new IOException("预览未完成，请稍后重试。");
-        var sources = JsonSerializer.Deserialize<string[]>(await Preview.ExecuteScriptAsync("window.ink.shareSources()"))
-            ?? throw new IOException("预览中有无法读取的图片，请修复后再分享。");
-        var screenshots = preview!.Screenshots;
-        var source = editorText;
-        var images = TemporaryShare.Collect(source, screenshots, sources);
-        var dialog = new ShareWindow(images.Values.Distinct().Count(), shareKey) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
-        shareKey = dialog.ApiKey;
-        var days = dialog.Days;
-        await WriteShareAsync(days, async (http, report, ct) =>
-        {
-            var content = await TemporaryShare.CreateAsync(http, shareKey, days, source, images, report, ct);
-            return screenshots.Expand(content);
-        });
+        if (string.IsNullOrWhiteSpace(editorText)) throw new IOException("文档为空，请先添加内容。");
+        var dialog = new HtmlShareWindow(PublishPageAsync) { Owner = this };
+        dialog.ShowDialog();
+        if (renderedText != editorText) await RefreshPreviewAsync();
     });
+
+    private async Task<SharedPage> PublishPageAsync(int days, Action<string> report, CancellationToken ct)
+    {
+        report("正在生成 HTML，嵌入图片、公式和流程图…");
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (refreshTask is not null) await refreshTask;
+        ct.ThrowIfCancellationRequested();
+        var source = editorText;
+        var page = await preview!.RenderAsync(source, baseDirectory);
+        ct.ThrowIfCancellationRequested();
+        if (source != editorText) throw new IOException("文档内容已改变，请重新生成链接。");
+        Outline.ItemsSource = page.Headings;
+        previewRevision = page.Revision; previewWarnings = page.Warnings; renderedText = source;
+        var html = await Task.Run(() => HtmlShare.Build(exporter!, page), ct);
+        report("正在连接 DropHTML，生成网页链接…");
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            { Timeout = TimeSpan.FromSeconds(90), MaxResponseContentBufferSize = 128 * 1024 };
+        return await Task.Run(() => HtmlShare.PublishAsync(http, html, days, ct), ct);
+    }
 
     private async void KeepShare_Click(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         if (!TemporaryShare.IsShare(editorText)) throw new IOException("请先打开墨阅生成的分享版。");
         var source = preview!.Screenshots.Expand(editorText);
-        await WriteShareAsync(null, (http, report, ct) => TemporaryShare.RestoreAsync(http, source, report, ct));
-    });
-
-    private void CancelShare_Click(object sender, RoutedEventArgs e) => shareCancellation?.Cancel();
-
-    private async Task WriteShareAsync(int? days, Func<HttpClient,Action<string>,CancellationToken,Task<string>> transform)
-    {
-        var upload = days.HasValue;
-        var title = days switch { null => "转存为本地文档", TemporaryShare.Permanent => "永久分享", _ => "临时分享" };
+        const string title = "转存为本地文档";
         var name = Path.GetFileNameWithoutExtension(filePath ?? "文档.md");
         var dialog = new SaveFileDialog {
             Title = title + " · 选择新文件", DefaultExt = ".md", Filter = "Markdown 文档 (*.md)|*.md",
-            FileName = name + (upload ? $"（{title}）" : "（本地）") + ".md", OverwritePrompt = false
+            FileName = name + "（本地）.md", OverwritePrompt = false
         };
         if (dialog.ShowDialog(this) != true) return;
         var path = dialog.FileName;
@@ -102,14 +92,9 @@ public partial class MainWindow
         var progress = new Progress<string>(message => { if (shareCancellation == cancel) UpdateExportStage(message); });
         try
         {
-            var content = await Task.Run(() => transform(http, ((IProgress<string>)progress).Report, cancel.Token));
+            var content = await Task.Run(() => TemporaryShare.RestoreAsync(http, source, ((IProgress<string>)progress).Report, cancel.Token));
             await TemporaryShare.SaveCopyAsync(path, content, cancel.Token);
-            var summary = days switch
-            {
-                null => "已转存分享图片 · 原有外链保持不变",
-                TemporaryShare.Permanent => "永久分享版已生成 · 图片不自动删除，请保留本地原稿",
-                _ => $"分享版已生成 · 图片预计 {TemporaryShare.Expiry(content)?.ToLocalTime():yyyy-MM-dd HH:mm} 到期"
-            };
+            const string summary = "已转存分享图片 · 原有外链保持不变";
             EndExportNotice(summary, path, path);
             Status.Text = summary;
         }
@@ -117,12 +102,13 @@ public partial class MainWindow
         {
             var reason = cancel.IsCancellationRequested ? "操作已取消" : ex switch {
                 HttpRequestException or TaskCanceledException => "连接图床失败或超时，请检查网络后重试。",
-                JsonException or KeyNotFoundException or InvalidOperationException => "图床响应异常，请检查密钥和上传记录。",
                 _ => ex.Message
             };
             Status.Text = title + "未完成";
-            EndExportNotice(Status.Text, reason + " 原文档已保留。" + (upload ? "如已有图片上传，请在 ImgBB 核对记录并手动删除不需要的图片。" : ""));
+            EndExportNotice(Status.Text, reason + " 原文档已保留。");
         }
         finally { shareCancellation = null; CancelShare.Visibility = Visibility.Collapsed; }
-    }
+    });
+
+    private void CancelShare_Click(object sender, RoutedEventArgs e) => shareCancellation?.Cancel();
 }

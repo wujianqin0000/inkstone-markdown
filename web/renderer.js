@@ -142,10 +142,6 @@ window.ink={
   }catch(e){post({kind:e.name==='AbortError'?'renderSuperseded':'renderFailed',revision:payload.revision,error:e.message});}
   finally{rendering=false;}
  },
- shareSources(){
-  if(article.querySelector('[data-ink-image-error]'))return null;
-  return [...article.querySelectorAll('img')].map(img=>imageAssets.get(img)?.src).filter(Boolean);
- },
  snapshot(){
   stats.snapshots++;const copy=article.cloneNode(true);
   for(const node of copy.querySelectorAll('[data-ink-start]')){node.removeAttribute('data-ink-start');node.removeAttribute('data-ink-end');}

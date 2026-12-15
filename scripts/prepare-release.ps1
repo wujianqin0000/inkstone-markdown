@@ -1,4 +1,4 @@
-param([string]$Version='1.0.11',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='未保存文档也能直接粘贴截图，保存时内嵌到单个 Markdown 文件。新增可选的 ImgBB 在线分享，支持 7、15、30 天或永久（不自动删除），可转存为本地文档。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.12',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='新增免费网页分享，无需登录。选择 1 天、3 天或 7 天，生成 HTML 链接并自动复制。仅确认分享后上传正文和图片，请勿分享敏感内容。保留旧版分享文档的本地转存功能。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

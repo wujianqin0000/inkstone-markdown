@@ -1,0 +1,28 @@
+<Window x:Class="Inkstone.HtmlShareWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="分享网页" Width="470" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Background="#F5F7F5" FontFamily="Microsoft YaHei UI" FontSize="13" Closing="OnClosing">
+ <StackPanel Margin="26">
+  <TextBlock x:Name="Heading" Text="分享为网页" FontSize="22" FontWeight="SemiBold" Foreground="#193F34"/>
+  <StackPanel x:Name="Settings">
+   <TextBlock Text="免费分享，双方都无需登录。对方用浏览器即可阅读。" TextWrapping="Wrap" Margin="0,8,0,18" Foreground="#40564A"/>
+   <TextBlock Text="链接有效期" Foreground="#40564A"/>
+   <ComboBox x:Name="Duration" Padding="9,7" Margin="0,6,0,10" SelectedIndex="0" AutomationProperties.Name="链接有效期">
+    <ComboBoxItem Content="7 天"/><ComboBoxItem Content="3 天"/><ComboBoxItem Content="1 天"/>
+   </ComboBox>
+   <TextBlock Text="链接到期后失效。需要长期保存时，可直接导出 HTML 文件。" TextWrapping="Wrap" Foreground="#65796A" FontSize="12" Margin="0,0,0,6"/>
+   <Border Background="#FFF3DA" Padding="12" CornerRadius="6" Margin="0,6,0,0">
+    <TextBlock TextWrapping="Wrap" Foreground="#775020" LineHeight="21" Text="将当前内容（含未保存的修改、图片、公式和流程图）转为 HTML，上传至 DropHTML。任何人都可能通过链接查看，请勿分享敏感内容。原稿不会改动。"/>
+   </Border>
+  </StackPanel>
+  <StackPanel x:Name="Result" Visibility="Collapsed">
+   <TextBox x:Name="Link" IsReadOnly="True" TextWrapping="Wrap" Padding="10,8" Margin="0,15,0,6" FontSize="14" Foreground="#176550" AutomationProperties.Name="网页链接"/>
+   <TextBlock x:Name="Deadline" Foreground="#40564A" TextWrapping="Wrap"/>
+  </StackPanel>
+  <ProgressBar x:Name="Activity" Visibility="Collapsed" Foreground="#147D70" Height="5" Margin="0,18,0,0"/>
+  <TextBlock x:Name="Feedback" Margin="0,10,0,0" Foreground="#775020" TextWrapping="Wrap" LineHeight="20"/>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+   <Button x:Name="Dismiss" Content="取消" IsCancel="True" Click="Dismiss_Click" Margin="0,0,8,0"/>
+   <Button x:Name="OpenPage" Content="打开网页" Visibility="Collapsed" Click="OpenPage_Click" Margin="0,0,8,0"/>
+   <Button x:Name="Generate" Content="生成并复制链接" IsDefault="True" Click="Generate_Click" Background="#147D70" BorderBrush="#147D70" Foreground="White"/>
+  </StackPanel>
+ </StackPanel>
+</Window>

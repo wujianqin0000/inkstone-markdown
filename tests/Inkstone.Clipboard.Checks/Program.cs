@@ -65,6 +65,7 @@ internal static class Program
    Wait((Task)Call(window,"SaveToPathAsync",source)!);
    var disk=File.ReadAllText(source);
    Wait(ShareChecks.RunAsync(window, preview, beforeSave, disk, source, root, Check));
+   Wait(HtmlShareChecks.RunAsync(preview,beforeSave,folder,Check));
    Check(disk.Split("data:image/png;base64,").Length==3&&!disk.Contains("inkstone-png-")&&Directory.GetFileSystemEntries(folder).Length==1,"first save writes only Markdown containing both PNG data URLs");
    var copied=new DataObject(DataFormats.UnicodeText,beforeSave);
    editor.SelectAll();editor.RaiseEvent(new DataObjectCopyingEventArgs(copied,false));

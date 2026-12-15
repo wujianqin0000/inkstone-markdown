@@ -1,72 +1,52 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Text.Json;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using Inkstone;
-using Microsoft.Web.WebView2.Wpf;
 
 internal sealed class ShareChecks(byte[] original) : HttpMessageHandler
 {
-    private int days, posts, gets;
-    private bool expired, corrupt, ignoreExpiration;
+    private int gets;
+    private bool expired, corrupt;
 
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         const string link = "https://i.ibb.co/ABC-123/screenshot.png";
-        if (request.Method == HttpMethod.Post)
-        {
-            posts++;
-            int seconds = days * 86400;
-            var fields = ((MultipartFormDataContent)request.Content!).ToArray();
-            var expected = days == 0 ? "https://api.imgbb.com/1/upload" : $"https://api.imgbb.com/1/upload?expiration={seconds}";
-            if (request.RequestUri!.AbsoluteUri != expected ||
-                fields.Length != 2 || await fields[0].ReadAsStringAsync(ct) != "fake-key" ||
-                !(await fields[1].ReadAsByteArrayAsync(ct)).SequenceEqual(original)) throw new Exception("Unexpected upload");
-            var data = new { url = link, expiration = ignoreExpiration ? (days == 0 ? "604800" : "0") : seconds.ToString() };
-            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { success=true, data })) };
-        }
-        if (request.RequestUri!.AbsoluteUri != link) throw new Exception("Unexpected download");
+        if (request.Method != HttpMethod.Get || request.RequestUri!.AbsoluteUri != link || request.Headers.Authorization != null)
+            throw new Exception("Legacy attachments must be read anonymously");
         gets++;
-        if (expired) return new(HttpStatusCode.NotFound);
-        return new(HttpStatusCode.OK) { Content = new ByteArrayContent(corrupt ? original[..^1] : original) };
+        return Task.FromResult(expired ? new HttpResponseMessage(HttpStatusCode.NotFound) :
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(corrupt ? original[..^1] : original) });
     }
 
     internal static async Task RunAsync(MainWindow window, PreviewController preview, string source, string disk,
         string originalPath, string root, Action<bool,string> check)
     {
-        var browser = (WebView2)window.FindName("Preview");
-        var visible = JsonSerializer.Deserialize<string[]>(await browser.ExecuteScriptAsync("window.ink.shareSources()"))!;
-        var images = TemporaryShare.Collect(source, preview.Screenshots, visible);
-        check(images.Count == 2, "WebView identifies both visible embedded screenshots");
-        var options = new ShareWindow(1,"fake-key");
-        check(options.Days == 7 && options.ApiKey == "fake-key", "share dialog defaults to seven days");
-        options.Lifetime.SelectedIndex=3;
-        check(options.Days == 0,"permanent option disables automatic deletion");
-        options.Close();
-        var mock = new ShareChecks(Convert.FromBase64String(images.First().Value.Split(',')[1]));
+        var png = disk.Split("](<")[1].Split(">)")[0];
+        var bytes = Convert.FromBase64String(png.Split(',')[1]);
+        var mock = new ShareChecks(bytes);
         using var http = new HttpClient(mock);
+        var body = disk.Replace(png, "https://i.ibb.co/ABC-123/screenshot.png#inkstone-" + Convert.ToHexString(SHA256.HashData(bytes)));
+        string Legacy(string deadline) => $"[inkstone-share-v1]: <urn:inkstone:{deadline}:2>\n\n" + body;
         string shared = "";
-        var permanent = await TemporaryShare.CreateAsync(http,"fake-key",options.Days,source,images,_=>{},default);
+        var permanent = Legacy("never");
         var saved = Path.Combine(root,"permanent.md");
         await TemporaryShare.SaveCopyAsync(saved,permanent,default);
         var reopened = (await DocumentFiles.ReadAsync(saved)).Text;
-        check(mock.posts==1 && mock.gets==1 && TemporaryShare.IsShare(reopened) && TemporaryShare.Expiry(reopened)==null,
-            "permanent upload omits expiration and reopens without a deadline");
+        check(TemporaryShare.IsShare(reopened) && TemporaryShare.Expiry(reopened)==null,
+            "legacy permanent share reopens without a deadline");
         var local = await TemporaryShare.RestoreAsync(http,reopened,_=>{},default);
         check(local.Replace("\r\n","\n")==disk.Replace("\r\n","\n"),"permanent share restores original screenshots and Markdown");
         foreach (var days in new[] {7,15,30})
         {
-            mock.days = days;
-            mock.posts = mock.gets = 0;
-            shared = await TemporaryShare.CreateAsync(http,"fake-key", days,source,images,_=>{},default);
-            check(mock.posts==1 && mock.gets==1 && shared.Split("https://i.ibb.co/").Length==3 &&
-                !shared.Contains("base64") && !shared.Contains("inkstone-png-") && !shared.Contains("fake-key") &&
-                Math.Abs((TemporaryShare.Expiry(shared)!.Value-DateTimeOffset.UtcNow).TotalDays-days)<0.001,
-                $"{days} days, deduplicated upload, verified links and no secret");
+            mock.gets = 0;
+            shared = Legacy(DateTimeOffset.UtcNow.AddDays(days).ToUnixTimeSeconds().ToString());
+            check(Math.Abs((TemporaryShare.Expiry(shared)!.Value-DateTimeOffset.UtcNow).TotalDays-days)<0.001,
+                $"legacy {days} day deadline recognized");
             var restored = await TemporaryShare.RestoreAsync(http,shared,_=>{},default);
-            check(mock.gets==2 && restored.Replace("\r\n","\n")==disk.Replace("\r\n","\n"),
+            check(mock.gets==1 && restored.Replace("\r\n","\n")==disk.Replace("\r\n","\n"),
                 $"{days} days, identical offline Markdown restored");
         }
         async Task Reject(Func<Task> operation, string label)
@@ -78,11 +58,8 @@ internal sealed class ShareChecks(byte[] original) : HttpMessageHandler
         mock.expired = true;
         await Reject(()=>TemporaryShare.RestoreAsync(http,shared,_=>{},default),"expired download blocks incomplete offline copy");
         mock.expired=false;mock.corrupt=true;
-        await Reject(()=>TemporaryShare.CreateAsync(http,"fake-key",30,source,images,_=>{},default),"corrupted remote image blocks sharing");
-        mock.corrupt=false;mock.ignoreExpiration=true;
-        await Reject(()=>TemporaryShare.CreateAsync(http,"fake-key",30,source,images,_=>{},default),"unconfirmed expiration blocks sharing");
-        mock.days=0;
-        await Reject(()=>TemporaryShare.CreateAsync(http,"fake-key",0,source,images,_=>{},default),"timed response blocks permanent sharing");
+        await Reject(()=>TemporaryShare.RestoreAsync(http,shared,_=>{},default),"corrupted legacy image blocks restore");
+        mock.corrupt=false;
         await Reject(()=>TemporaryShare.RestoreAsync(http,shared.Replace("i.ibb.co","other.example"),_=>{},default),"changed image host refused");
         await Reject(()=>TemporaryShare.SaveCopyAsync(originalPath,shared,default),"cannot overwrite original");
         var target = Path.Combine(root,"shared.md");
