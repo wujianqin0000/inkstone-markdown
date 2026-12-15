@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 param(
-    [string]$Version='1.0.9',
+    [string]$Version='1.0.10',
     [string]$OutputRoot=('artifacts/online-build-'+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()),
     [string]$BaseUrl='',
     [string]$ReuseComponents=''

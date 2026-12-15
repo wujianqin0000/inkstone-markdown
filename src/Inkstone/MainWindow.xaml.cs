@@ -56,6 +56,8 @@ public partial class MainWindow : Window
         Editor.PreviewMouseDown += (_, _) => CancelPreviewScroll();
         Editor.PreviewKeyDown += (_, _) => CancelPreviewScroll();
         Editor.SizeChanged += (_, _) => ScheduleScrollSync();
+        CommandManager.AddPreviewCanExecuteHandler(Editor, Editor_CanPaste);
+        CommandManager.AddPreviewExecutedHandler(Editor, Editor_Paste);
         PreviewKeyDown += HandleShortcuts;
     }
     private bool Dirty => editorText != savedText;
@@ -201,10 +203,24 @@ public partial class MainWindow : Window
         }
         if (filePath == path && File.Exists(path) && !saveAs && File.GetLastWriteTimeUtc(path) > loadedWriteTimeUtc && loadedWriteTimeUtc != default)
             if (MessageBox.Show(this, "此文件已被其他程序修改。仍要用当前内容覆盖吗？", "文件已更新", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return false;
-        var text = Editor.Text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", newline);
+        await SaveToPathAsync(path);
+        return true;
+    }
+    private async Task SaveToPathAsync(string path)
+    {
+        using var images = await ClipboardImages.PrepareSaveAsync(Editor.Text, baseDirectory, path);
+        var text = images.Text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", newline);
         await DocumentFiles.WriteAtomicAsync(path, text, encoding);
+        images.Committed = true;
+        if (Editor.Text != images.Text)
+        {
+            var caret = Editor.CaretIndex;
+            Editor.BeginChange();
+            try { Editor.Select(0, Editor.Text.Length); Editor.SelectedText = images.Text; Editor.CaretIndex = Math.Min(caret, Editor.Text.Length); }
+            finally { Editor.EndChange(); }
+        }
         filePath = path; baseDirectory = Path.GetDirectoryName(path)!; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path);
-        savedText = Editor.Text; UpdateTitle(); Status.Text = "已保存 · " + path; await RefreshPreviewAsync(); return true;
+        savedText = Editor.Text; UpdateTitle(); Status.Text = "已保存 · " + path; await RefreshPreviewAsync();
     }
     private DateTime loadedWriteTimeUtc;
     private async Task RunAsync(Func<Task> action)
