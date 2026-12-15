@@ -81,6 +81,8 @@ public partial class MainWindow
         }
         debounce.Stop(); await Task.WhenAll(renders); burstWatch.Stop();
         var afterBurst = await Diagnostics();
+        Check(afterBurst.GetProperty("receivedCharacters").GetInt32() - beforeBurst.GetProperty("receivedCharacters").GetInt32() == 1, "only the changed character crosses the preview bridge");
+        Check(await Preview.ExecuteScriptAsync("document.querySelector('#content>p').textContent.startsWith('乙文长段落')") == "true", "preview DOM contains the latest replacement");
         Check(afterBurst.GetProperty("parses").GetInt32() - beforeBurst.GetProperty("parses").GetInt32() <= 2, "forty rapid edits coalesce into the newest preview instead of a render backlog");
         Check(renderedText == editorText && editorText[editIndex] == '乙', "latest edit is rendered without stale content");
         Check(afterBurst.GetProperty("reusedBlocks").GetInt32() > beforeBurst.GetProperty("reusedBlocks").GetInt32() + 1000, "unchanged document blocks are reused during editing");
@@ -123,8 +125,11 @@ public partial class MainWindow
         Editor.Text = editorText.Replace("example.com/first", "example.com/second"); await RefreshPreviewAsync(); debounce.Stop();
         var references = await preview.RenderAsync(editorText, baseDirectory);
         Check(references.Html.Contains("https://example.com/second") && !references.Html.Contains("https://example.com/first"), "reference definition changes update earlier cached paragraphs");
+        Editor.Text = "标题😄文字"; await RefreshPreviewAsync();
+        Editor.Text = "标题😅文字"; await RefreshPreviewAsync();
+        Check(await preview.FindAsync("标题😅文字"), "partial UTF-16 matches preserve emoji");
         Editor.Text = ""; await RefreshPreviewAsync(); debounce.Stop();
-        Check(previewWarnings.Length == 0 && Outline.Items.Count == 0, "clearing the document removes previous preview content and headings");
+        Check(previewWarnings.Length == 0 && Outline.Items.Count == 0 && !OutlinePanel.IsVisible, "clearing the document removes previous preview content and headings");
         await File.WriteAllTextAsync(Path.Combine(output, "editor-report.json"), JsonSerializer.Serialize(new { status = "passed", checks, characters = text.Length, initialMilliseconds = initialWatch.ElapsedMilliseconds, fortyEditsMilliseconds = burstWatch.ElapsedMilliseconds, initial, afterBurst, largeAfterExport, final = await Diagnostics() }, new JsonSerializerOptions { WriteIndented = true }));
         closingApproved = true; System.Windows.Application.Current.Shutdown(0);
     }

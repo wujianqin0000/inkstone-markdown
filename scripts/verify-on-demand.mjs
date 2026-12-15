@@ -67,7 +67,7 @@ try {
  offline=true;const beforeUpdate=requests.length;
  assert(await run(helper,['--apply',plan],{INKSTONE_DATA_DIR:path.join(root,'update-profile')})===0,'on-demand installation incrementally updates without the installer');
  for(let n=0;n<450&&!await exists(path.join(restarted,'mode-report.json'));n++)await new Promise(r=>setTimeout(r,100));
- assert(JSON.parse(await readFile(path.join(restarted,'mode-report.json'),'utf8')).checks.length===14&&await hash(cachedWord)===wordHash&&requests.length===beforeUpdate,'incremental restart preserves cached Word and needs no component download');
+ assert(JSON.parse(await readFile(path.join(restarted,'mode-report.json'),'utf8')).checks.length===19&&await hash(cachedWord)===wordHash&&requests.length===beforeUpdate,'incremental restart preserves cached Word and needs no component download');
  assert(await run(path.join(target,'Inkstone.exe'),['--verify',path.resolve('samples/综合验收.md'),'--out',path.join(root,'updated-export')],{INKSTONE_DATA_DIR:path.join(root,'updated-export-profile')})===0,'incrementally updated app exports all formats offline');
  offline=false;
  await writeFile(path.join(target,'个人文档.md'),'# 保留个人文档');

@@ -8,21 +8,30 @@ public partial class MainWindow
 {
     private int scrollGeneration;
     private void CancelPreviewScroll() { scrollGeneration++; applyingPreviewScroll = false; }
-    private void UpdateLineStarts(int previousLength, TextChangedEventArgs e)
+    private void UpdateLineStarts(int previousLength, TextChange? change)
     {
-        var starts = new List<int>(lineStarts.Length + 8);
-        if (e.Changes.Count == 1 && e.Changes.First() is var change &&
+        List<int> starts;
+        if (change is not null &&
             previousLength + change.AddedLength - change.RemovedLength == editorText.Length)
         {
             // Ordinary typing only scans inserted text, not the entire document.
             var offset = change.Offset; var removedEnd = offset + change.RemovedLength;
+            var next = LogicalLine(offset) + 1;
+            if ((next >= lineStarts.Length || lineStarts[next] > removedEnd) &&
+                !editorText.AsSpan(offset, change.AddedLength).Contains('\n'))
+            {
+                var delta = change.AddedLength - change.RemovedLength;
+                if (delta != 0) for (var i = next; i < lineStarts.Length; i++) lineStarts[i] += delta;
+                return;
+            }
+            starts = new(lineStarts.Length + 8);
             foreach (var start in lineStarts) { if (start > offset) break; starts.Add(start); }
             for (var i = offset; i < offset + change.AddedLength; i++) if (editorText[i] == '\n') starts.Add(i + 1);
             foreach (var start in lineStarts) if (start > removedEnd) starts.Add(start + change.AddedLength - change.RemovedLength);
         }
         else
         {
-            starts.Add(0);
+            starts = new(lineStarts.Length + 8) { 0 };
             for (var i = 0; i < editorText.Length; i++) if (editorText[i] == '\n') starts.Add(i + 1);
         }
         lineStarts = starts.ToArray();

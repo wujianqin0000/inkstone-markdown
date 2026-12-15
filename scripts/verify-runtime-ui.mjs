@@ -19,7 +19,7 @@ const metadata=['.inkstone-runtime-mode','.inkstone-files.txt','.inkstone-hashes
 for(const file of metadata)await chmod(file,0o444);
 try{assert(await run(executable,['--runtime-probe'],env)===0,'normal launch does not require rewriting installation metadata');}finally{for(const file of metadata)await chmod(file,0o666);}
 assert(await run(executable,['--verify-modes','--out',path.join(root,'mode-checks')],env)===0,'installed launcher preserves reading editing undo find and update controls');
-assert(JSON.parse(await readFile(path.join(root,'mode-checks/mode-report.json'),'utf8')).checks.length===14,'all 14 actual-window checks passed');
+assert(JSON.parse(await readFile(path.join(root,'mode-checks/mode-report.json'),'utf8')).checks.length===19,'all 19 actual-window checks passed');
 const fixture=path.resolve('samples/异常提示验收.md'),baseline=path.join(root,'warnings-baseline'),candidate=path.join(root,'warnings-candidate');
 assert(await run(path.resolve('artifacts/App/Inkstone.exe'),['--verify',fixture,'--out',baseline],env)===2,'baseline reports problematic document as warnings');
 assert(await run(executable,['--verify',fixture,'--out',candidate],env)===2,'optimized application preserves problematic document warnings');

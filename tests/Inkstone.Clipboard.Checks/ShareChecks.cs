@@ -68,16 +68,16 @@ internal sealed class ShareChecks(byte[] original) : HttpMessageHandler
         await TemporaryShare.SaveCopyAsync(target,shared,default);
         check(File.ReadAllText(originalPath)==disk && File.ReadAllText(target)==shared,"copy saved separately without changing original");
         var update = typeof(MainWindow).GetMethod("UpdateShareBanner",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
-        var text = typeof(MainWindow).GetField("editorText",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+        void ShowBanner(string text) => update.Invoke(window, [text]);
         var banner = (TextBlock)window.FindName("ShareExpiry");
-        text.SetValue(window,shared);update.Invoke(window,null);
+        ShowBanner(shared);
         check(banner.Text.Contains("还剩"),"live countdown shown for a share");
-        text.SetValue(window,reopened);update.Invoke(window,null);
+        ShowBanner(reopened);
         check(banner.Text.Contains("不自动删除") && !banner.Text.Contains("还剩") && ((Border)window.FindName("ShareBanner")).Visibility==Visibility.Visible,
             "permanent share keeps the local save action without a countdown");
-        text.SetValue(window,shared.Replace(TemporaryShare.Expiry(shared)!.Value.ToUnixTimeSeconds().ToString(),"1000000000"));update.Invoke(window,null);
+        ShowBanner(shared.Replace(TemporaryShare.Expiry(shared)!.Value.ToUnixTimeSeconds().ToString(),"1000000000"));
         check(banner.Text.Contains("到期"),"expired share warns the recipient");
-        text.SetValue(window,source);update.Invoke(window,null);
+        ShowBanner(source);
         check(((Border)window.FindName("ShareBanner")).Visibility==Visibility.Collapsed,"local document hides sharing banner");
     }
 }

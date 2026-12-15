@@ -16,7 +16,28 @@ public sealed class PreviewController(WebView2 view) : IDisposable
     private readonly SemaphoreSlim renderLock = new(1);
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<int, TaskCompletionSource<PreviewSummary>> rendering = new();
-    private int revision;
+    private int revision, previousRevision;
+    private string? previousSource;
+    // This serializer is only for structured WebView messages, never inline script.
+    private static readonly JsonSerializerOptions Messages = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private string RenderMessage(int id, string source, string directory, bool export)
+    {
+        var prefix = 0;
+        var tail = 0;
+        var previous = previousSource;
+        if (previous is not null && !export)
+        {
+            prefix = previous.AsSpan().CommonPrefixLength(source.AsSpan());
+            if (prefix > 0 && char.IsHighSurrogate(source[prefix - 1])) prefix--;
+            var limit = Math.Min(previous.Length, source.Length) - prefix;
+            while (tail < limit && previous[^(tail + 1)] == source[^(tail + 1)]) tail++;
+            if (tail > 0 && char.IsLowSurrogate(source[^tail])) tail--;
+        }
+        return JsonSerializer.Serialize(new {
+            kind = "render", revision = id, baseDirectory = directory, export, prefix, tail,
+            baseRevision = previousRevision, source = source[prefix..(source.Length - tail)]
+        }, Messages);
+    }
     public event Action<string>? LinkClicked;
     public event Action<PreviewScroll>? Scrolled;
     public async Task InitializeAsync()
@@ -101,14 +122,21 @@ public sealed class PreviewController(WebView2 view) : IDisposable
         rendering[id] = completion;
         try
         {
-            // Serialize large documents without blocking the WPF input thread.
-            var payload = await Task.Run(() => JsonSerializer.Serialize(new { revision = id, source, baseDirectory = directory, export }, Json));
-            await view.ExecuteScriptAsync("window.ink.render(" + payload + "); void 0;");
-            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(75));
+            var payload = await Task.Run(() => RenderMessage(id, source, directory, export));
+            view.CoreWebView2.PostWebMessageAsJson(payload);
+            var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(75));
+            previousSource = source;
+            previousRevision = id;
+            return result;
+        }
+        catch
+        {
+            previousSource = null; // A cancelled or failed render may have a partially updated DOM.
+            throw;
         }
         finally { rendering.Remove(id); }
     }
-    public void InvalidateRender() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"invalidate\"}");
+    public void InvalidateRender() { if (rendering.Count != 0) view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"invalidate\"}"); }
     public void RequestScrollPosition() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"requestScroll\"}");
     public void ClearScrollAnchor() => view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"clearScrollAnchor\"}");
     public void SyncSourceScroll(int revision, double line, string? edge) => view.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "sourceScroll", revision, line, edge }, Json));

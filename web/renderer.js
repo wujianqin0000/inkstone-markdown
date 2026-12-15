@@ -5,8 +5,8 @@ const worker=new Worker('parser.js'),parsing=new Map(),pending=new Map();
 const imageAssets=new WeakMap(),diagramAssets=new WeakMap();
 const failedImages=new WeakMap();
 let requestId=0,generation=0,current=null,records=[],anchors=[],lineCount=1;
-let expectedScroll=null,scrollFrame=0,layoutFrame=0,rendering=false,sourceAnchor=null;
-const stats={parses:0,createdBlocks:0,reusedBlocks:0,diagramRenders:0,rasterizations:0,snapshots:0};
+let expectedScroll=null,scrollFrame=0,layoutFrame=0,rendering=false,needsPatch=false,sourceAnchor=null;
+const stats={receivedCharacters:0,parses:0,createdBlocks:0,reusedBlocks:0,diagramRenders:0,rasterizations:0,snapshots:0};
 const post=m=>chrome.webview.postMessage(m);
 worker.onmessage=({data})=>{const p=parsing.get(data.id);if(!p)return;parsing.delete(data.id);data.error?p.reject(Error(data.error)):p.resolve(data);};
 worker.onerror=e=>{for(const p of parsing.values())p.reject(Error(e.message||'文档解析线程未完成'));parsing.clear();};
@@ -16,6 +16,14 @@ function nativeImage(src,baseDirectory){return new Promise((resolve,reject)=>{
  pending.set(id,{resolve,reject,timer});post({kind:'image',id,src,baseDirectory});
 });}
 chrome.webview.addEventListener('message',({data:m})=>{
+ if(m.kind==='render'){
+  stats.receivedCharacters+=m.source.length;
+  if(m.prefix||m.tail){
+   if(current?.revision!==m.baseRevision){post({kind:'renderFailed',revision:m.revision,error:'预览内容已变化，请重新加载'});return;}
+   m.source=current.source.slice(0,m.prefix)+m.source+current.source.slice(current.source.length-m.tail);
+  }
+  window.ink.render(m);return;
+ }
  if(m.kind==='invalidate'){generation++;return;}
  if(m.kind==='clearScrollAnchor'){sourceAnchor=null;return;}
  if(m.kind==='requestScroll'){sourceAnchor=null;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(current&&!rendering){buildAnchors();post({kind:'previewScroll',revision:current.revision,...scrollPosition()});}}));return;}
@@ -30,7 +38,7 @@ function patchBlocks(blocks,reset){
   const pool=available.get(block.html),existing=pool?.items[pool.index++];
   if(existing){stats.reusedBlocks++;return {...existing,...block};}
   const template=document.createElement('template');template.innerHTML=block.html;stats.createdBlocks++;
-  return {...block,nodes:[...template.content.childNodes]};
+  return {...block,nodes:[...template.content.childNodes],mapped:[...template.content.querySelectorAll('[data-ink-start]')]};
  });
  const retained=new Set(next.flatMap(r=>r.nodes));
  for(const node of [...article.childNodes])if(!retained.has(node))node.remove();
@@ -40,10 +48,8 @@ function patchBlocks(blocks,reset){
 }
 function buildAnchors(){
  const candidates=[{line:0,y:0}];
- for(const record of records)for(const node of record.nodes){
-  if(node.nodeType!==Node.ELEMENT_NODE)continue;
-  const mapped=[...(node.matches('[data-ink-start]')?[node]:[]),...node.querySelectorAll('[data-ink-start]')];
-  for(const element of mapped){const rect=element.getBoundingClientRect();if(rect.height===0)continue;
+ for(const record of records){
+  for(const element of record.mapped){const rect=element.getBoundingClientRect();if(rect.height===0)continue;
    const start=record.line+Number(element.dataset.inkStart),end=record.line+Number(element.dataset.inkEnd),span=end-start;
    candidates.push({line:start,span,priority:0,y:rect.top+scrollY});
    if(end>start)candidates.push({line:end,span,priority:1,y:rect.bottom+scrollY});
@@ -72,7 +78,7 @@ window.addEventListener('scroll',()=>{
  });
 },{passive:true});
 for(const event of ['wheel','pointerdown','touchstart','keydown'])window.addEventListener(event,()=>{expectedScroll=null;sourceAnchor=null;},{passive:true});
-new ResizeObserver(()=>{if(layoutFrame)return;layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;if(!rendering){buildAnchors();if(sourceAnchor?.revision===current?.revision)scrollToLine(sourceAnchor.line,sourceAnchor.edge);}});}).observe(article);
+new ResizeObserver(()=>{if(layoutFrame)return;layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;if(!rendering){buildAnchors();if(sourceAnchor&&sourceAnchor.revision===current?.revision)scrollToLine(sourceAnchor.line,sourceAnchor.edge);}});}).observe(article);
 
 mermaid.initialize({startOnLoad:false,securityLevel:'strict',suppressErrorRendering:true,theme:'base',themeVariables:{fontFamily:'Microsoft YaHei, Segoe UI, sans-serif',primaryColor:'#edf6f0',primaryTextColor:'#243c32',primaryBorderColor:'#72a78b',lineColor:'#6c8274',secondaryColor:'#f6f4eb',tertiaryColor:'#f0f5f2'},flowchart:{htmlLabels:false,useMaxWidth:true},sequence:{useMaxWidth:true}});
 async function svgPng(svg){
@@ -116,10 +122,11 @@ async function prepareExport(ticket){
 window.ink={
  async render(payload){
   const ticket=++generation,position=scrollPosition();rendering=true;
-  const changed=!current||current.source!==payload.source||current.baseDirectory!==payload.baseDirectory;
+  const changed=needsPatch||!current||current.source!==payload.source||current.baseDirectory!==payload.baseDirectory;
   try{
    if(changed){
     const parsed=await parse(payload.source);check(ticket);
+    needsPatch=true;
     patchBlocks(parsed.blocks,current?.baseDirectory!==payload.baseDirectory);lineCount=parsed.lineCount;
     const imageWarnings=[],diagramWarnings=[];
     await loadImages(payload.baseDirectory,imageWarnings,ticket,false);check(ticket);
@@ -131,6 +138,7 @@ window.ink={
      diagramAssets.set(host,asset);check(ticket);
     }
     await document.fonts.ready;check(ticket);
+    needsPatch=false;
     current={source:payload.source,baseDirectory:payload.baseDirectory,revision:payload.revision,headings:parsed.headings,parseWarnings:parsed.warnings,diagramWarnings,warnings:[...new Set([...parsed.warnings,...imageWarnings,...diagramWarnings])]};
    }else current.revision=payload.revision;
    if(payload.export){

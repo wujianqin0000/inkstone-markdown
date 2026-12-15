@@ -1,4 +1,4 @@
-param([string]$Version='1.0.12',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='新增免费网页分享，无需登录。选择 1 天、3 天或 7 天，生成 HTML 链接并自动复制。仅确认分享后上传正文和图片，请勿分享敏感内容。保留旧版分享文档的本地转存功能。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.13',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='优化长文档连续输入与实时预览，增加打开和新建文档的启动页，合并 HTML、PDF、Word 导出入口，无标题时自动隐藏目录。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

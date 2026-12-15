@@ -11,17 +11,17 @@ public partial class MainWindow
     private readonly DispatcherTimer shareTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private CancellationTokenSource? shareCancellation;
 
-    private void UpdateShareBanner()
+    private void UpdateShareBanner(string source)
     {
         if (ShareBanner is null) return;
-        if (!TemporaryShare.IsShare(editorText))
+        if (!TemporaryShare.IsShare(source))
         {
             shareTimer.Stop();
             ShareBanner.Visibility = Visibility.Collapsed;
             return;
         }
         ShareBanner.Visibility = Visibility.Visible;
-        if (TemporaryShare.Expiry(editorText) is not { } expiry)
+        if (TemporaryShare.Expiry(source) is not { } expiry)
         {
             shareTimer.Stop();
             ShareExpiry.Text = "永久分享 · 图片不自动删除。离线阅读或长期保存，请转存为本地文档。";

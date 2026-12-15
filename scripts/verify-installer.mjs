@@ -4,7 +4,7 @@ import path from 'node:path';
 const root=path.resolve('artifacts/installer-check-'+Date.now());const target=path.join(root,'安装 程序');const profile=path.join(root,'profile');await mkdir(root,{recursive:true});await mkdir(profile,{recursive:true});
 const checks=[];const assert=(v,s)=>{if(!v)throw Error(s);checks.push(s);console.log('PASS',s)};
 function run(exe,args,extra={}){return new Promise((resolve,reject)=>{const child=spawn(exe,args,{windowsHide:!exe.endsWith('Inkstone.exe'),env:{...process.env,...extra},stdio:'inherit'});const timer=setTimeout(()=>{child.kill();reject(Error('Process timeout'))},180000);child.on('error',reject);child.on('exit',code=>{clearTimeout(timer);resolve(code)})});}
-const oldVersion=process.argv[2]||'1.0.11',newVersion=process.argv[3]||JSON.parse(await readFile('package.json','utf8')).version;
+const oldVersion=process.argv[2]||'1.0.12',newVersion=process.argv[3]||JSON.parse(await readFile('package.json','utf8')).version;
 async function installer(version){for(const candidate of [`dist/墨阅Markdown-${version}-安装程序.exe`,`artifacts/release/v${version}/Inkstone-${version}-Setup-x64.exe`,`artifacts/installer-baseline/墨阅Markdown-${version}-安装程序.exe`]){try{await access(candidate);return path.resolve(candidate);}catch{}}throw Error(`Installer ${version} is missing; build it or restore its release assets first`);}
 const old=await installer(oldVersion),latest=await installer(newVersion);
 assert(await run(old,['--silent','--no-register','--target',target])===0,'initial isolated installation');
