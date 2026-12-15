@@ -58,7 +58,10 @@ public partial class MainWindow : Window
         Editor.SizeChanged += (_, _) => ScheduleScrollSync();
         CommandManager.AddPreviewCanExecuteHandler(Editor, Editor_CanPaste);
         CommandManager.AddPreviewExecutedHandler(Editor, Editor_Paste);
+        DataObject.AddCopyingHandler(Editor, Editor_Copying);
+        DataObject.AddPastingHandler(Editor, Editor_PastingText);
         PreviewKeyDown += HandleShortcuts;
+        shareTimer.Tick += (_, _) => UpdateShareBanner();
     }
     private bool Dirty => editorText != savedText;
     private void SetEditingMode(bool value, bool focus = true)
@@ -123,16 +126,20 @@ public partial class MainWindow : Window
     private async Task LoadWelcomeAsync()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Samples", "欢迎使用.md");
+        preview!.Screenshots = new();
         filePath = null; baseDirectory = Path.GetDirectoryName(path)!; encoding = new UTF8Encoding(false); newline = "\n";
         Editor.Text = File.Exists(path) ? await File.ReadAllTextAsync(path) : "# 欢迎使用墨阅\n\n打开或拖入一个 Markdown 文件，开始阅读与编辑。";
         savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = default; SetEditingMode(false); UpdateTitle(); await RefreshPreviewAsync();
     }
     private async Task LoadFileAsync(string path)
     {
-        var info = new FileInfo(path); if (info.Length > 32 * 1024 * 1024) throw new IOException("文档超过 32 MB，请拆分后打开。");
+        var info = new FileInfo(path); if (info.Length > EmbeddedScreenshots.DocumentLimit) throw new IOException("文档超过 32 MB，请拆分后打开。");
         var doc = await DocumentFiles.ReadAsync(path);
+        var images = new EmbeddedScreenshots();
+        var compact = await Task.Run(() => images.Compact(doc.Text));
+        preview!.Screenshots = images;
         filePath = path; baseDirectory = Path.GetDirectoryName(path)!; encoding = doc.Encoding; newline = doc.Text.Contains("\r\n") ? "\r\n" : "\n";
-        Editor.Text = doc.Text; savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); SetEditingMode(false); UpdateTitle(); await RefreshPreviewAsync();
+        Editor.Text = compact; savedText = Editor.Text; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; loadedWriteTimeUtc = File.GetLastWriteTimeUtc(path); SetEditingMode(false); UpdateTitle(); await RefreshPreviewAsync();
     }
     private void UpdateTitle()
     {
@@ -173,6 +180,7 @@ public partial class MainWindow : Window
     {
         var previousLength = editorText.Length;
         editorText = Editor.Text;
+        UpdateShareBanner();
         UpdateLineStarts(previousLength, e);
         if (FileLabel is null) return; UpdateTitle();
         if (initialized) preview?.InvalidateRender();
@@ -209,7 +217,8 @@ public partial class MainWindow : Window
     private async Task SaveToPathAsync(string path)
     {
         using var images = await ClipboardImages.PrepareSaveAsync(Editor.Text, baseDirectory, path);
-        var text = images.Text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", newline);
+        var screenshots = preview!.Screenshots;
+        var text = await Task.Run(() => screenshots.Serialize(images.Text, encoding, newline));
         await DocumentFiles.WriteAtomicAsync(path, text, encoding);
         images.Committed = true;
         if (Editor.Text != images.Text)
@@ -240,6 +249,7 @@ public partial class MainWindow : Window
     }
     private async void New_Click(object sender, RoutedEventArgs e) => await RunAsync(async () => {
         if (!await ConfirmUnsavedAsync()) return;
+        preview!.Screenshots = new();
         filePath = null; baseDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments); encoding = new UTF8Encoding(false); newline = "\n"; loadedWriteTimeUtc = default;
         Editor.Text = ""; savedText = ""; Editor.IsUndoEnabled = false; Editor.IsUndoEnabled = true; SetEditingMode(true); UpdateTitle(); await RefreshPreviewAsync(); Editor.Focus();
     });
@@ -254,7 +264,7 @@ public partial class MainWindow : Window
         if (busy) { Status.Text = "请等待当前操作完成后再关闭。"; return; }
         await RunAsync(async () => { if (await ConfirmUnsavedAsync()) { closingApproved = true; _ = Dispatcher.BeginInvoke(new Action(Close)); } });
     }
-    protected override void OnClosed(EventArgs e) { startupCancellation.Cancel(); debounce.Stop(); scrollSync.Stop(); preview?.Dispose(); base.OnClosed(e); }
+    protected override void OnClosed(EventArgs e) { startupCancellation.Cancel(); debounce.Stop(); scrollSync.Stop(); shareTimer.Stop(); preview?.Dispose(); base.OnClosed(e); }
     private async Task CheckStartupUpdateAsync()
     {
         await Task.Run(UpdateService.CleanupInstalledPackages);

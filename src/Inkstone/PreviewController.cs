@@ -12,6 +12,7 @@ public sealed class PreviewController(WebView2 view) : IDisposable
 {
     public static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
     private readonly ResourceResolver resources = new();
+    internal EmbeddedScreenshots Screenshots { get; set; } = new();
     private readonly SemaphoreSlim renderLock = new(1);
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<int, TaskCompletionSource<PreviewSummary>> rendering = new();
@@ -64,7 +65,11 @@ public sealed class PreviewController(WebView2 view) : IDisposable
                 case "previewScroll": Scrolled?.Invoke(JsonSerializer.Deserialize<PreviewScroll>(m.GetRawText(), Json)!); break;
                 case "image":
                     var id = m.GetProperty("id").GetInt32(); string? data = null, error = null;
-                    try { data = await resources.ReadImageAsync(m.GetProperty("src").GetString()!, m.GetProperty("baseDirectory").GetString()!); }
+                    try
+                    {
+                        var src = m.GetProperty("src").GetString()!;
+                        data = Screenshots.Resolve(src) ?? await resources.ReadImageAsync(src, m.GetProperty("baseDirectory").GetString()!);
+                    }
                     catch (Exception ex) { error = ex.Message; }
                     if (view.CoreWebView2 is not null) view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "imageResult", id, data, error }, Json));
                     break;

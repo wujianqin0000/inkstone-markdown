@@ -94,19 +94,6 @@ internal static class ClipboardImages
     }
     internal static string AssetDirectory(string document) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(document))!, Path.GetFileName(document) + ".assets");
     internal static string RelativeUrl(string directory, string path) => string.Join("/", Path.GetRelativePath(directory, path).Split(Path.DirectorySeparatorChar).Select(Uri.EscapeDataString));
-    internal static async Task<(string Path, string Url)> WriteAsync(string document, byte[] png)
-    {
-        if (png.Length > MaxBytes) throw new IOException("图片超过 20 MB。");
-        var directory = AssetDirectory(document); Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "clipboard-" + Guid.NewGuid().ToString("N") + ".png"); bool created = false;
-        try
-        {
-            await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
-            { created = true; await stream.WriteAsync(png); }
-            return (path, RelativeUrl(Path.GetDirectoryName(Path.GetFullPath(document))!, path));
-        }
-        catch { if (created) TryDelete(path); throw; }
-    }
     internal static void TryDelete(string path) { try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
     internal sealed class SavePlan(string text) : IDisposable

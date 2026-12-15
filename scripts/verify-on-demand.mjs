@@ -75,7 +75,7 @@ try {
  for(let n=0;n<100&&await exists(path.join(target,'Inkstone.exe'));n++)await new Promise(r=>setTimeout(r,100));
  assert(!await exists(path.join(target,'Inkstone.exe'))&&!await exists(path.join(target,'.runtime'))&&!await exists(path.join(target,'.components')),'uninstall removes prepared runtime and Word cache');
  assert((await readFile(path.join(target,'个人文档.md'),'utf8')).includes('保留个人文档'),'uninstall preserves personal documents');
- const legacy=path.join(root,'legacy-upgrade');await cp('artifacts/release-v1.0.6-qa/app',legacy,{recursive:true});await writeFile(path.join(legacy,'个人文档.md'),'# 保留旧版文档');
+ const legacy=path.join(root,'legacy-upgrade');await cp('artifacts/release-v1.0.7-qa/upgrade-from-v106',legacy,{recursive:true});await writeFile(path.join(legacy,'个人文档.md'),'# 保留旧版文档');
  assert(await run(receipt.installer,['--silent','--no-register','--target',legacy])===0,'old complete installation migrates to on-demand layout');
  assert(!await exists(path.join(legacy,'Tools/pandoc/pandoc.exe'))&&!await exists(path.join(legacy,'.runtime-support/desktop.7z'))&&(await readFile(path.join(legacy,'个人文档.md'),'utf8')).includes('保留旧版文档'),'migration removes obsolete heavy payloads while retaining documents');
  const report={status:'passed',root,build,checks,requests,installerBytes:receipt.installerBytes,coreBytes:receipt.coreBytes,coreInstalledBytes:receipt.coreInstalledBytes,published:false,virtualMachineUsed:false,firstExport:path.join(root,'first-export'),offlineExport:path.join(root,'offline-export')};

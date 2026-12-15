@@ -1,4 +1,4 @@
-param([string]$Version='1.0.10',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='小型在线安装器，运行环境及 Word 组件按需下载；支持分块、断点续传与自动重试，异常时回退单连接；安装后引导设置 Markdown 默认打开方式。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.11',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='未保存文档也能直接粘贴截图，保存时内嵌到单个 Markdown 文件。新增可选的 ImgBB 在线分享，支持 7、15、30 天或永久（不自动删除），可转存为本地文档。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

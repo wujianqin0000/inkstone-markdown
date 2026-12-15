@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Inkstone</AssemblyName>
     <RootNamespace>Inkstone</RootNamespace>
-    <Version>1.0.10</Version>
+    <Version>1.0.11</Version>
     <ApplicationIcon>../../assets/brand/inkstone.ico</ApplicationIcon>
     <PublishTrimmed>false</PublishTrimmed>
     <!-- Original offline Windows 10 images can lack the CET updates required by .NET 9+. -->
@@ -16,6 +16,7 @@
     <PandocDirectory Condition="'$(PandocDirectory)' == ''">../../tools/pandoc</PandocDirectory>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Inkstone.Clipboard.Checks" />
     <Compile Include="../../installer/OnDemandComponents.cs" Link="OnDemandComponents.cs" />
     <Compile Include="../../installer/FileAssociations.cs" Link="FileAssociations.cs" />
     <Resource Include="../../assets/brand/inkstone-logo-256.png" Link="Assets/inkstone-logo.png" />
