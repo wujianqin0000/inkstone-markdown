@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace Inkstone;
@@ -47,7 +48,56 @@ public partial class MainWindow
     }
     private void Editor_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
+        PositionSourceHighlight();
         if (e.VerticalChange != 0 || e.ViewportHeightChange != 0 || e.ExtentHeightChange != 0) ScheduleScrollSync();
+    }
+    private SourceRange? highlightedSource;
+    private void ClearSourceHighlight()
+    {
+        if (highlightedSource is null) return;
+        highlightedSource = null;
+        SourceHighlight.BeginAnimation(OpacityProperty, null);
+        SourceHighlight.Visibility = Visibility.Collapsed;
+    }
+    private void HighlightSource(SourceRange range)
+    {
+        if (!editing || busy || range.Revision != previewRevision || renderedText != editorText ||
+            range.Start < 0 || range.End <= range.Start || range.End > lineStarts.Length) return;
+        ClearSourceHighlight();
+        highlightedSource = range;
+        PositionSourceHighlight(reveal: true);
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(300)) { BeginTime = TimeSpan.FromSeconds(2) };
+        fade.Completed += (_, _) => { if (ReferenceEquals(highlightedSource, range)) ClearSourceHighlight(); };
+        SourceHighlight.BeginAnimation(OpacityProperty, fade);
+    }
+    private void PositionSourceHighlight(bool reveal = false)
+    {
+        if (highlightedSource is not { } range) return;
+        // The parser uses zero-based lines and an exclusive end. Exclude the final line break.
+        var start = lineStarts[range.Start];
+        var end = range.End < lineStarts.Length ? lineStarts[range.End] : editorText.Length;
+        while (end > start && editorText[end - 1] is '\n' or '\r') end--;
+        var first = Editor.GetRectFromCharacterIndex(start);
+        var last = Editor.GetRectFromCharacterIndex(Math.Max(start, end - 1));
+        if (first.IsEmpty || last.IsEmpty) return;
+        var top = Editor.Padding.Top;
+        var bottom = Editor.ActualHeight - Editor.Padding.Bottom;
+        if (reveal && (first.Top >= bottom || last.Bottom <= top ||
+            (last.Bottom - first.Top <= bottom - top && (first.Top < top || last.Bottom > bottom))))
+        {
+            // Do not echo this source-only movement back to the preview.
+            var generation = ++scrollGeneration;
+            applyingPreviewScroll = true;
+            scrollSync.Stop();
+            Editor.ScrollToVerticalOffset(Math.Max(0, Editor.VerticalOffset + first.Top - top - first.Height));
+            Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => {
+                if (generation == scrollGeneration) applyingPreviewScroll = false;
+            }));
+        }
+        var y = Math.Max(top, first.Top);
+        Canvas.SetTop(SourceHighlight, y);
+        SourceHighlight.Height = Math.Max(0, Math.Min(bottom, last.Bottom) - y);
+        SourceHighlight.Visibility = SourceHighlight.Height > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private (double Line, string? Edge) SourceScrollPosition()
     {

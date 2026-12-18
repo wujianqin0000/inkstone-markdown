@@ -14,6 +14,14 @@ public partial class MainWindow
         var checks = new List<string>();
         void Check(bool value, string label) { if (!value) throw new IOException(label); checks.Add(label); }
         async Task<JsonElement> Diagnostics() => JsonDocument.Parse(await preview!.DiagnosticsAsync()).RootElement.Clone();
+        async Task ClickSource(string selector, int start, int end)
+        {
+            var old = highlightedSource;
+            var clicked = await Preview.ExecuteScriptAsync($"(()=>{{const el=document.querySelector('{selector}');if(!el)return false;el.dispatchEvent(new MouseEvent('click',{{bubbles:true}}));return true;}})()");
+            if (clicked != "true") throw new IOException("Missing preview target " + selector);
+            await WaitUntil(() => Task.FromResult(highlightedSource != null && !ReferenceEquals(old, highlightedSource)), selector);
+            Check(highlightedSource == new SourceRange(previewRevision, start, end), $"click {selector} highlights source lines [{start},{end})");
+        }
         async Task WaitUntil(Func<Task<bool>> condition, string label)
         {
             var watch = Stopwatch.StartNew();
@@ -128,6 +136,46 @@ public partial class MainWindow
         Editor.Text = "标题😄文字"; await RefreshPreviewAsync();
         Editor.Text = "标题😅文字"; await RefreshPreviewAsync();
         Check(await preview.FindAsync("标题😅文字"), "partial UTF-16 matches preserve emoji");
+        Editor.Text = "# 标题\n\n正文 **加粗**\n换行 [跳转](#标题)\n\n- 第一项\n- 第二项\n\n| 表头 |\n| --- |\n| 表格 |\n\n```js\nconst n = 1;\n```\n\n$$\nx^2\n$$\n\n```mermaid\nflowchart TD\n A --> B\n```\n\n![图片](recover.png)\n\n"
+            + string.Concat(Enumerable.Repeat("重复内容\n\n", 100)) + "## 末尾";
+        await RefreshPreviewAsync();
+        Editor.Select(2, 2);
+        var caret = Editor.CaretIndex;
+        var originalText = Editor.Text;
+        await ClickSource("h1", 0, 1);
+        await ClickSource("p strong", 2, 4);
+        Check(SourceHighlight.IsVisible && SourceHighlight.ActualWidth > 0 && SourceHighlight.Height > Editor.FontSize * 2, "wrapped source occupies a visible multiline overlay");
+        await ClickSource("li:first-child", 5, 6);
+        await ClickSource("tbody td", 10, 11);
+        await ClickSource("pre code", 12, 15);
+        await ClickSource(".math-display .katex", 16, 19);
+        await ClickSource(".diagram svg", 20, 24);
+        await ClickSource("img", 25, 26);
+        var prior = highlightedSource;
+        await Preview.ExecuteScriptAsync("getSelection().selectAllChildren(document.querySelector('strong')); document.querySelector('strong').click(); getSelection().removeAllRanges(); document.querySelector('p a').click()");
+        await Task.Delay(100);
+        Check(ReferenceEquals(prior, highlightedSource), "text selection and link clicks leave the highlight unchanged");
+        var previewY = (await Diagnostics()).GetProperty("scrollY").GetDouble();
+        await ClickSource("h2", 227, 228);
+        await WaitUntil(() => Task.FromResult(SourceHighlight.IsVisible && Editor.VerticalOffset > 0), "reveal offscreen source");
+        await Task.Delay(120);
+        var headingRect = Editor.GetRectFromCharacterIndex(lineStarts[227]);
+        Check(Math.Abs(System.Windows.Controls.Canvas.GetTop(SourceHighlight) - headingRect.Top) < 1, "overlay follows the revealed heading");
+        Check(Editor.CaretIndex == caret && Editor.SelectionStart == 2 && Editor.SelectionLength == 2 && Editor.Text == originalText, "highlight preserves caret, selection and source");
+        var afterY = (await Diagnostics()).GetProperty("scrollY").GetDouble();
+        Check(Math.Abs(afterY - previewY) < 1, $"source reveal does not move preview ({previewY} to {afterY})");
+        await Task.Delay(2500);
+        Check(!SourceHighlight.IsVisible && highlightedSource is null, "source highlight fades away");
+        Editor.Text = "前言\n\n" + originalText;
+        await RefreshPreviewAsync();
+        await ClickSource("p strong", 4, 6);
+        Editor.AppendText("!");
+        Check(highlightedSource is null, "editing immediately clears the old source highlight");
+        await RefreshPreviewAsync();
+        SetEditingMode(false);
+        await Preview.ExecuteScriptAsync("document.querySelector('h1').click()");
+        await Task.Delay(100);
+        Check(highlightedSource is null, "reading mode ignores preview source clicks");
         Editor.Text = ""; await RefreshPreviewAsync(); debounce.Stop();
         Check(previewWarnings.Length == 0 && Outline.Items.Count == 0 && !OutlinePanel.IsVisible, "clearing the document removes previous preview content and headings");
         await File.WriteAllTextAsync(Path.Combine(output, "editor-report.json"), JsonSerializer.Serialize(new { status = "passed", checks, characters = text.Length, initialMilliseconds = initialWatch.ElapsedMilliseconds, fortyEditsMilliseconds = burstWatch.ElapsedMilliseconds, initial, afterBurst, largeAfterExport, final = await Diagnostics() }, new JsonSerializerOptions { WriteIndented = true }));

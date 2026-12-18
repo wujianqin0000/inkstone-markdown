@@ -1,4 +1,4 @@
-param([string]$Version='1.0.13',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='优化长文档连续输入与实时预览，增加打开和新建文档的启动页，合并 HTML、PDF、Word 导出入口，无标题时自动隐藏目录。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.14',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='编辑时单击右侧预览，左侧会定位并高亮对应源码。浅绿色标记约两秒后淡出，保留原有光标和选区。点击链接或拖选文字不会触发高亮。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

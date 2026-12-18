@@ -104,7 +104,7 @@
   };
   const tabs=[...document.querySelectorAll('[data-format]')];
   const sample=document.querySelector('.sample');
-  let activeFormat='share', archive='https://github.com/' + repo + '/releases/download/v1.0.13/Inkstone-1.0.13-Export-Examples.zip';
+  let activeFormat='share', archive='https://github.com/' + repo + '/releases/download/v1.0.14/Inkstone-1.0.14-Export-Examples.zip';
   function selectFormat(button,focus=false) {
     activeFormat=button.dataset.format;
     tabs.forEach(tab=>{tab.setAttribute('aria-selected',String(tab===button));tab.tabIndex=tab===button?0:-1;});

@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         Editor.PreviewMouseWheel += (_, _) => CancelPreviewScroll();
         Editor.PreviewMouseDown += (_, _) => CancelPreviewScroll();
         Editor.PreviewKeyDown += (_, _) => CancelPreviewScroll();
-        Editor.SizeChanged += (_, _) => ScheduleScrollSync();
+        Editor.SizeChanged += (_, _) => { PositionSourceHighlight(); ScheduleScrollSync(); };
         CommandManager.AddPreviewCanExecuteHandler(Editor, Editor_CanPaste);
         CommandManager.AddPreviewExecutedHandler(Editor, Editor_Paste);
         DataObject.AddCopyingHandler(Editor, Editor_Copying);
@@ -99,6 +99,7 @@ public partial class MainWindow : Window
         try
         {
             if (editing && !value) editColumnWidth = SourceColumn.Width;
+            ClearSourceHighlight();
             editing = value;
             SourcePane.Visibility = SourceSplitter.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
             SourceColumn.MinWidth = value ? 250 : 0;
@@ -109,7 +110,7 @@ public partial class MainWindow : Window
             ReadModeButton.IsChecked = !value; EditModeButton.IsChecked = value;
             PreviewModeLabel.Text = value ? "实时预览" : "正文";
             SaveButton.Visibility = value || Dirty ? Visibility.Visible : Visibility.Collapsed;
-            PreviewHint.Text = value ? "F2 切换阅读" : "按 F2 编辑";
+            PreviewHint.Text = value ? "点击正文定位源码" : "按 F2 编辑";
             UpdateCursor();
             if (focus && initialized) { if (value) Editor.Focus(); else Preview.Focus(); }
             if (aligningModeScroll) { scrollSync.Stop(); preview?.RequestScrollPosition(); }
@@ -128,6 +129,7 @@ public partial class MainWindow : Window
         try
         {
             preview = new(Preview); preview.LinkClicked += OpenLink; preview.Scrolled += Preview_Scrolled;
+            preview.SourceClicked += HighlightSource;
             await preview.InitializeAsync(); exporter = new(); initialized = true;
             if (args.Contains("--update-probe")) {
                 await preview.RenderPreviewAsync("# 更新启动检查\n\n中文与 $E=mc^2$。\n\n```mermaid\nflowchart TD\n A --> B\n```", baseDirectory);
@@ -210,6 +212,7 @@ public partial class MainWindow : Window
     }
     private void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
+        ClearSourceHighlight();
         // WPF materializes the whole TextBox string on read. Coalesce input bursts.
         pendingChange = !textPending && e.Changes.Count == 1 ? e.Changes.First() : null;
         textPending = true;

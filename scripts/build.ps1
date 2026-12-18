@@ -1,4 +1,4 @@
-param([string]$Version = '1.0.13')
+param([string]$Version = '1.0.14')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $env:npm_config_cache=Join-Path $PWD '.cache\npm'

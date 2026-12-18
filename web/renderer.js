@@ -4,6 +4,7 @@ const article=document.getElementById('content');
 const worker=new Worker('parser.js'),parsing=new Map(),pending=new Map();
 const imageAssets=new WeakMap(),diagramAssets=new WeakMap();
 const failedImages=new WeakMap();
+const sourceBlocks=new WeakMap();
 let requestId=0,generation=0,current=null,records=[],anchors=[],lineCount=1;
 let expectedScroll=null,scrollFrame=0,layoutFrame=0,rendering=false,needsPatch=false,sourceAnchor=null;
 const stats={receivedCharacters:0,parses:0,createdBlocks:0,reusedBlocks:0,diagramRenders:0,rasterizations:0,snapshots:0};
@@ -45,6 +46,8 @@ function patchBlocks(blocks,reset){
  let cursor=article.firstChild;
  for(const record of next)for(const node of record.nodes){if(node===cursor)cursor=cursor.nextSibling;else article.insertBefore(node,cursor);}
  records=next;
+ // Reused nodes can move to other source lines after edits.
+ for(const record of records)for(const node of record.nodes)sourceBlocks.set(node,record);
 }
 function buildAnchors(){
  const candidates=[{line:0,y:0}];
@@ -161,5 +164,17 @@ window.ink={
  scrollTo(id){document.getElementById(id)?.scrollIntoView({behavior:'instant',block:'start'});},
  diagnostics(){return {...stats,revision:current?.revision,sourceLength:current?.source.length,lineCount,scrollY,maxScroll:Math.max(0,document.documentElement.scrollHeight-innerHeight),...scrollPosition()};}
 };
+article.addEventListener('click',e=>{
+ if(!current||rendering||needsPatch||e.button!==0||e.defaultPrevented||e.ctrlKey||e.shiftKey||e.altKey||e.metaKey)return;
+ if(e.target.closest('a,button,input,textarea,select')||!window.getSelection()?.isCollapsed)return;
+ let root=e.target;
+ while(root&&root.parentElement!==article)root=root.parentElement;
+ const block=sourceBlocks.get(root);
+ if(!block)return;
+ const mapped=e.target.closest('[data-ink-start][data-ink-end]');
+ const start=mapped?block.line+Number(mapped.dataset.inkStart):block.line;
+ const end=mapped?block.line+Number(mapped.dataset.inkEnd):block.end;
+ if(start>=block.line&&end>start&&end<=block.end)post({kind:'sourceClick',revision:current.revision,start,end});
+});
 document.addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;const href=a.getAttribute('href');e.preventDefault();if(href?.startsWith('#')){try{window.ink.scrollTo(decodeURIComponent(href.slice(1)));}catch{}}else post({kind:'link',href});});
 post({kind:'ready'});

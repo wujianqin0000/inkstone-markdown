@@ -7,6 +7,7 @@ namespace Inkstone;
 
 public sealed record PreviewSummary(int Revision, Heading[] Headings, string[] Warnings);
 public sealed record PreviewScroll(int Revision, double Line, string? Edge);
+internal sealed record SourceRange(int Revision, int Start, int End);
 
 public sealed class PreviewController(WebView2 view) : IDisposable
 {
@@ -40,6 +41,7 @@ public sealed class PreviewController(WebView2 view) : IDisposable
     }
     public event Action<string>? LinkClicked;
     public event Action<PreviewScroll>? Scrolled;
+    internal event Action<SourceRange>? SourceClicked;
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(Paths.UserData);
@@ -84,6 +86,7 @@ public sealed class PreviewController(WebView2 view) : IDisposable
                     break;
                 case "link": LinkClicked?.Invoke(m.GetProperty("href").GetString() ?? ""); break;
                 case "previewScroll": Scrolled?.Invoke(JsonSerializer.Deserialize<PreviewScroll>(m.GetRawText(), Json)!); break;
+                case "sourceClick": SourceClicked?.Invoke(m.Deserialize<SourceRange>(Json)!); break;
                 case "image":
                     var id = m.GetProperty("id").GetInt32(); string? data = null, error = null;
                     try
