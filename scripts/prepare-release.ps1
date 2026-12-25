@@ -1,4 +1,4 @@
-param([string]$Version='1.0.14',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='编辑时单击右侧预览，左侧会定位并高亮对应源码。浅绿色标记约两秒后淡出，保留原有光标和选区。点击链接或拖选文字不会触发高亮。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.15',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='本地图片链接现在可以直接预览，表格中的图片也能显示缩略图。单击放大，按 Esc 关闭。分享和导出仍保留原链接。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

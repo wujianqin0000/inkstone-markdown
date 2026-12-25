@@ -32,17 +32,84 @@ chrome.webview.addEventListener('message',({data:m})=>{
  if(m.kind!=='imageResult')return;const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(m.error)):p.resolve(m.data);
 });
 function check(ticket){if(ticket!==generation)throw new DOMException('预览已被更新的内容替代','AbortError');}
-function patchBlocks(blocks,reset){
+// A local file link is not an embedded Markdown image. Keep the extra UI out of exports.
+const linkedPictures=new WeakMap();
+const pictureViewer=document.createElement('dialog');
+pictureViewer.className='picture-viewer';
+pictureViewer.setAttribute('aria-label','查看图片');
+pictureViewer.innerHTML='<button type="button" aria-label="关闭图片">×</button><img alt="">';
+document.body.append(pictureViewer);
+pictureViewer.addEventListener('click',()=>pictureViewer.close());
+pictureViewer.addEventListener('close',()=>pictureViewer.querySelector('img').removeAttribute('src'));
+function localPicture(link){
+ const path=link.getAttribute('href').split(/[?#]/,1)[0];
+ let decoded;
+ try{decoded=decodeURIComponent(path).replaceAll('\\','/');}catch{return;}
+ if(!/\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(decoded)||decoded.startsWith('/')||decoded.includes(':')||decoded.split('/').includes('..'))return;
+ return path;
+}
+async function showPicture(link,expand){
+ const item=linkedPictures.get(link);
+ if(!item||!link.isConnected)return;
+ const {thumb,path,directory}=item;
+ try{
+  if(!thumb.naturalWidth){
+   item.pending??=nativeImage(path,directory).then(async data=>{
+    if(!link.isConnected)return;
+    thumb.src=data;
+    await thumb.decode();
+    thumb.alt='';
+    thumb.title='点击放大';
+   }).finally(()=>{item.pending=null;});
+   await item.pending;
+  }
+  if(expand&&link.isConnected&&thumb.naturalWidth){
+   const image=pictureViewer.querySelector('img');
+   image.alt=link.textContent;
+   image.src=thumb.src;
+   pictureViewer.showModal();
+  }
+ }catch(error){
+  thumb.removeAttribute('src');
+  thumb.alt='图片不可用';
+  thumb.title=error.message+'，点击重试';
+ }
+}
+const nearbyPictures=new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries){
+  if(!isIntersecting)continue;
+  nearbyPictures.unobserve(target);
+  showPicture(target,false);
+ }
+},{rootMargin:'300px'});
+function addPictureLinks(fragment,directory){
+ for(const link of fragment.querySelectorAll('a[href]')){
+  const path=localPicture(link);
+  if(!path||link.querySelector('img'))continue;
+  const thumb=document.createElement('img');
+  thumb.className='link-thumbnail';
+  thumb.alt='';
+  link.append(thumb);
+  linkedPictures.set(link,{thumb,path,directory});
+  nearbyPictures.observe(link);
+ }
+}
+function patchBlocks(blocks,reset,directory){
+ if(pictureViewer.open)pictureViewer.close();
  const available=new Map();
  if(!reset)for(const record of records){let pool=available.get(record.html);if(!pool)available.set(record.html,pool={items:[],index:0});pool.items.push(record);}
  const next=blocks.map(block=>{
   const pool=available.get(block.html),existing=pool?.items[pool.index++];
   if(existing){stats.reusedBlocks++;return {...existing,...block};}
   const template=document.createElement('template');template.innerHTML=block.html;stats.createdBlocks++;
+  addPictureLinks(template.content,directory);
   return {...block,nodes:[...template.content.childNodes],mapped:[...template.content.querySelectorAll('[data-ink-start]')]};
  });
  const retained=new Set(next.flatMap(r=>r.nodes));
- for(const node of [...article.childNodes])if(!retained.has(node))node.remove();
+ for(const node of [...article.childNodes])if(!retained.has(node)){
+  if(node.nodeType===Node.ELEMENT_NODE)for(const link of node.querySelectorAll('a[href]'))nearbyPictures.unobserve(link);
+  node.remove();
+ }
  let cursor=article.firstChild;
  for(const record of next)for(const node of record.nodes){if(node===cursor)cursor=cursor.nextSibling;else article.insertBefore(node,cursor);}
  records=next;
@@ -93,7 +160,7 @@ async function svgPng(svg){
  const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/png');
 }
 async function loadImages(baseDirectory,warnings,ticket,refresh){
- return Promise.all([...article.querySelectorAll('img,[data-ink-image-error]')].map(async img=>{
+ return Promise.all([...article.querySelectorAll('img:not(.link-thumbnail),[data-ink-image-error]')].map(async img=>{
   const failed=failedImages.get(img);
   let asset=imageAssets.get(img);const src=failed?.src??asset?.src??img.getAttribute('data-source');
   const alt=failed?.alt??img.alt??'';
@@ -130,7 +197,7 @@ window.ink={
    if(changed){
     const parsed=await parse(payload.source);check(ticket);
     needsPatch=true;
-    patchBlocks(parsed.blocks,current?.baseDirectory!==payload.baseDirectory);lineCount=parsed.lineCount;
+    patchBlocks(parsed.blocks,current?.baseDirectory!==payload.baseDirectory,payload.baseDirectory);lineCount=parsed.lineCount;
     const imageWarnings=[],diagramWarnings=[];
     await loadImages(payload.baseDirectory,imageWarnings,ticket,false);check(ticket);
     for(const host of article.querySelectorAll('[data-chart]')){
@@ -155,6 +222,7 @@ window.ink={
  },
  snapshot(){
   stats.snapshots++;const copy=article.cloneNode(true);
+  for(const thumb of copy.querySelectorAll('.link-thumbnail'))thumb.remove();
   for(const node of copy.querySelectorAll('[data-ink-start]')){node.removeAttribute('data-ink-start');node.removeAttribute('data-ink-end');}
   for(const node of copy.querySelectorAll('[data-ink-image-error]'))node.removeAttribute('data-ink-image-error');
   return {revision:current.revision,html:copy.innerHTML,headings:current.headings,warnings:current.warnings,
@@ -176,5 +244,13 @@ article.addEventListener('click',e=>{
  const end=mapped?block.line+Number(mapped.dataset.inkEnd):block.end;
  if(start>=block.line&&end>start&&end<=block.end)post({kind:'sourceClick',revision:current.revision,start,end});
 });
-document.addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;const href=a.getAttribute('href');e.preventDefault();if(href?.startsWith('#')){try{window.ink.scrollTo(decodeURIComponent(href.slice(1)));}catch{}}else post({kind:'link',href});});
+document.addEventListener('click',e=>{
+ const a=e.target.closest('a');
+ if(!a)return;
+ const href=a.getAttribute('href');
+ e.preventDefault();
+ if(linkedPictures.has(a)){if(window.getSelection()?.isCollapsed)showPicture(a,true);return;}
+ if(href?.startsWith('#')){try{window.ink.scrollTo(decodeURIComponent(href.slice(1)));}catch{}}
+ else post({kind:'link',href});
+});
 post({kind:'ready'});

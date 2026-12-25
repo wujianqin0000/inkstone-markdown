@@ -129,6 +129,26 @@ public partial class MainWindow
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Samples", "images", "测试图片.png"), Path.Combine(imageDirectory, "recover.png"), true);
         var recovered = await preview.RenderAsync(editorText, baseDirectory);
         Check(recovered.Images.Length == 1 && recovered.Warnings.Length == 0 && recovered.Html.Contains("替代文字"), "export retries a repaired local image and clears its obsolete warning");
+        var evidence = Directory.CreateDirectory(Path.Combine(imageDirectory, "evidence")).FullName;
+        var jpeg = new System.Windows.Media.Imaging.JpegBitmapEncoder();
+        jpeg.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(imageDirectory, "recover.png"))));
+        var beforeImage = Path.Combine(evidence, "452942_07-38.00.jpg");
+        using (var file = File.Create(beforeImage)) jpeg.Save(file);
+        File.Copy(beforeImage, Path.Combine(evidence, "切换 后.JPG"));
+        var table = "| 任务 | 对照 |\n|---|---|\n| 452942 | [切换前](evidence/452942_07-38.00.jpg) / [切换后](<evidence/切换 后.JPG>) |\n\n"
+            + "[缺失](evidence/missing.jpg) [网页](https://example.com/test.jpg) [文档](readme.md) [上级](../private.png) [![已有缩略图](recover.png)](evidence/452942_07-38.00.jpg)";
+        Editor.Text = table;
+        await RefreshPreviewAsync();
+        await WaitUntil(async () => await Preview.ExecuteScriptAsync("Array.from(document.querySelectorAll('td .link-thumbnail')).filter(i=>i.naturalWidth>0).length") == "2", "relative JPG links in table");
+        Check(await Preview.ExecuteScriptAsync("document.querySelectorAll('.link-thumbnail').length===3 && document.querySelector('td').parentNode.textContent.includes('切换前')") == "true", "table labels remain and external, parent, document and wrapped image links are not converted");
+        await WaitUntil(async () => await Preview.ExecuteScriptAsync("document.querySelector('p .link-thumbnail').alt==='图片不可用'") == "true", "missing link fallback");
+        await Preview.ExecuteScriptAsync("document.querySelector('td a').click()");
+        Check(await Preview.ExecuteScriptAsync("document.querySelector('dialog').open && document.querySelector('dialog img').src.startsWith('data:image/jpeg')") == "true", "click opens a local JPEG viewer");
+        await Preview.ExecuteScriptAsync("document.querySelector('dialog button').click()");
+        Check(await Preview.ExecuteScriptAsync("!document.querySelector('dialog').open") == "true" && Editor.Text == table, "viewer closes without modifying Markdown");
+        await preview.CaptureAsync(Path.Combine(output, "linked-images.png"));
+        var linked = await preview.RenderAsync(editorText, baseDirectory);
+        Check(linked.Images.Length == 1 && linked.Warnings.Length == 0 && linked.Html.Contains("evidence/452942_07-38.00.jpg") && !linked.Html.Contains("link-thumbnail") && !linked.Html.Contains("data:image/jpeg"), "local link thumbnails do not leak into shared pages or exported snapshots");
         Editor.Text = "[引用链接][目标]\n\n[目标]: https://example.com/first\n"; await RefreshPreviewAsync(); debounce.Stop();
         Editor.Text = editorText.Replace("example.com/first", "example.com/second"); await RefreshPreviewAsync(); debounce.Stop();
         var references = await preview.RenderAsync(editorText, baseDirectory);
