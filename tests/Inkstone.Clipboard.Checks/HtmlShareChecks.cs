@@ -71,6 +71,25 @@ internal sealed class HtmlShareChecks : HttpMessageHandler
             check(mock.sent==html && page.LifetimeMatches && page.ExpiresAt.HasValue,$"anonymous {days} day HTML share");
         }
         mock.days=7;
+        var samples = Path.Combine(AppContext.BaseDirectory, "Samples");
+        var linkedSource = "| 任务 | 图片 |\n|---|---|\n| 452942 | [切换前](images/测试图片.png) / [切换后](images/测试图片.png) |";
+        var linked = await preview.RenderAsync(linkedSource, samples);
+        var linkedPage = HtmlShare.Build(exporter, linked);
+        await HtmlShare.PublishAsync(client, linkedPage, 7, default);
+        check(mock.sent.Split("data:image/png;base64,").Length == 3 && mock.sent.Contains("切换前") &&
+            mock.sent.Contains("切换后") && !mock.sent.Contains("images/") && !mock.sent.Contains(samples),
+            "shared HTML includes both local images and labels without the original paths");
+        var doc = await exporter.SaveWordAsync(Path.Combine(Path.GetDirectoryName(folder)!, "linked.docx"), linkedSource, linked);
+        using (var zip = ZipFile.OpenRead(doc.Path))
+        using (var stream = zip.GetEntry("word/document.xml")!.Open())
+        {
+            var xml = System.Xml.Linq.XDocument.Load(stream);
+            System.Xml.Linq.XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            check(doc.Warnings.Length == 0 && xml.Descendants(w+"tc").Any(cell =>
+                cell.Descendants(w+"drawing").Count() == 2 && cell.Value.Contains("切换前") && cell.Value.Contains("切换后"))
+                && zip.Entries.Any(entry => entry.FullName.StartsWith("word/media/")),
+                "Word table embeds two pictures beside editable link labels");
+        }
         var big=new string('x',10_000_001);
         await HtmlShare.PublishAsync(client,big,7,default);
         check(mock.compressed && mock.sent==big,"large pages are sent as an index.html ZIP");

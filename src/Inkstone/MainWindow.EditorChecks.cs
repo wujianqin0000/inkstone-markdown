@@ -148,7 +148,19 @@ public partial class MainWindow
         Check(await Preview.ExecuteScriptAsync("!document.querySelector('dialog').open") == "true" && Editor.Text == table, "viewer closes without modifying Markdown");
         await preview.CaptureAsync(Path.Combine(output, "linked-images.png"));
         var linked = await preview.RenderAsync(editorText, baseDirectory);
-        Check(linked.Images.Length == 1 && linked.Warnings.Length == 0 && linked.Html.Contains("evidence/452942_07-38.00.jpg") && !linked.Html.Contains("link-thumbnail") && !linked.Html.Contains("data:image/jpeg"), "local link thumbnails do not leak into shared pages or exported snapshots");
+        Check(linked.Images.Count(i => i.Linked) == 2 && linked.Warnings.Any(w => w.Contains("missing.jpg")), "missing linked picture warns without suppressing valid images");
+        bool blocked = false;
+        try { HtmlShare.Build(exporter!, linked); }
+        catch (IOException) { blocked = true; }
+        Check(blocked, "missing linked pictures block incomplete sharing");
+        var exportTable = table.Split("\n\n")[0] + "\n\n[网页](https://example.com/test.jpg)\n\n" +
+            string.Concat(Enumerable.Repeat("滚动区域\n\n", 55)) + "[页尾](evidence/452942_07-38.00.jpg)";
+        var complete = await preview.RenderAsync(exportTable, baseDirectory);
+        var share = HtmlShare.Build(exporter!, complete);
+        Check(complete.Images.Count(i => i.Linked) == 3 && share.Split("data:image/jpeg;base64,").Length == 4 &&
+              share.Contains("切换前") && share.Contains("切换后") && share.Contains("页尾") && share.Contains("https://example.com/test.jpg") &&
+              !share.Contains("evidence/") && !share.Contains("link-thumbnail\""), "share embeds table and offscreen pictures without local paths, retaining normal links");
+        await File.WriteAllTextAsync(Path.Combine(imageDirectory, "linked.md"), exportTable);
         Editor.Text = "[引用链接][目标]\n\n[目标]: https://example.com/first\n"; await RefreshPreviewAsync(); debounce.Stop();
         Editor.Text = editorText.Replace("example.com/first", "example.com/second"); await RefreshPreviewAsync(); debounce.Stop();
         var references = await preview.RenderAsync(editorText, baseDirectory);

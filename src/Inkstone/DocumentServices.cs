@@ -12,7 +12,7 @@ using System.Xml.Linq;
 namespace Inkstone;
 
 public sealed record Heading(string Id, string Text, int Level, int Line);
-public sealed record ImageAsset(string Src, string Data, string? WordData);
+public sealed record ImageAsset(string Src, string Data, string? WordData, bool Linked = false);
 public sealed record DiagramAsset(string Source, string? Png);
 public sealed record RenderSnapshot(int Revision, string Html, Heading[] Headings, ImageAsset[] Images, DiagramAsset[] Diagrams, string[] Warnings);
 public sealed record ExportResult(string Path, string[] Warnings);
@@ -117,6 +117,7 @@ public sealed class ExportService
             AddWarnings(warnings, parsed.Error);
             var root = JsonNode.Parse(parsed.Output)!;
             var imageFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+            var linkedFiles = new Dictionary<string, string>(StringComparer.Ordinal);
             int imageIndex = 0;
             foreach (var image in snapshot.Images)
             {
@@ -125,14 +126,34 @@ public sealed class ExportService
                 var ext = mime switch { "data:image/svg+xml" => ".svg", "data:image/jpeg" => ".jpg", "data:image/gif" => ".gif", "data:image/webp" => ".webp", "data:image/bmp" => ".bmp", _ => ".png" };
                 var file = Path.Combine(temp, "image-" + imageIndex++ + ext);
                 await File.WriteAllBytesAsync(file, Convert.FromBase64String(data[(data.IndexOf(',') + 1)..]));
-                imageFiles[image.Src] = file; imageFiles[Uri.UnescapeDataString(image.Src)] = file;
+                var files = image.Linked ? linkedFiles : imageFiles;
+                files[image.Src] = file; files[Uri.UnescapeDataString(image.Src)] = file;
             }
             int chartIndex = 0, mathCount = 0;
-            void Walk(JsonNode? node)
+            void Walk(JsonNode? node, string pictureWidth = "4.5in")
             {
                 if (node is JsonObject obj)
                 {
                     var type = (string?)obj["t"];
+                    // Pandoc table column specifications are the third element of Table.c.
+                    if (type == "Table" && obj["c"]?[2] is JsonArray columns && columns.Count > 0)
+                        pictureWidth = FormattableString.Invariant($"{Math.Min(2.8, 6.0 / columns.Count):0.##}in");
+                    if (type == "Link" && obj["c"] is JsonArray link && link[1] is JsonArray label &&
+                        link[2]?[0] is JsonValue href && !label.Any(n => (string?)n?["t"] == "Image"))
+                    {
+                        var url = href.GetValue<string>();
+                        if (linkedFiles.TryGetValue(url, out var path) || linkedFiles.TryGetValue(Uri.UnescapeDataString(url), out path))
+                        {
+                            // Retain formatted, editable labels and use a real inline drawing in the same cell.
+                            var content = label.DeepClone().AsArray();
+                            if (content.Count > 0) content.Add(new JsonObject { ["t"] = "LineBreak" });
+                            var attributes = new JsonArray("", new JsonArray(), new JsonArray(new JsonArray("width", pictureWidth)));
+                            content.Add(new JsonObject { ["t"] = "Image", ["c"] = new JsonArray(attributes, new JsonArray(), new JsonArray(path, "")) });
+                            obj["t"] = "Span";
+                            obj["c"] = new JsonArray(new JsonArray("", new JsonArray(), new JsonArray()), content);
+                            return;
+                        }
+                    }
                     if (type == "Math") mathCount++;
                     if (type == "CodeBlock" && obj["c"] is JsonArray code && code[0]?[1] is JsonArray classes && classes.Any(n => (string?)n == "mermaid"))
                     {
@@ -153,9 +174,9 @@ public sealed class ExportService
                             obj["t"] = "Str"; obj["c"] = "[图片缺失：" + src + "]"; return;
                         }
                     }
-                    foreach (var child in obj.ToArray()) Walk(child.Value);
+                    foreach (var child in obj.ToArray()) Walk(child.Value, pictureWidth);
                 }
-                else if (node is JsonArray arr) foreach (var child in arr) Walk(child);
+                else if (node is JsonArray arr) foreach (var child in arr) Walk(child, pictureWidth);
             }
             Walk(root);
             var temporaryOutput = Path.Combine(temp, "output.docx");

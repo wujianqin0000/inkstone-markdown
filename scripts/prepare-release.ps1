@@ -1,4 +1,4 @@
-param([string]$Version='1.0.15',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='本地图片链接现在可以直接预览，表格中的图片也能显示缩略图。单击放大，按 Esc 关闭。分享和导出仍保留原链接。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
+param([string]$Version='1.0.16',[string]$Repository='wujianqin0000/inkstone-markdown',[string]$Notes='分享网页及导出 HTML、PDF、Word 时，正文与表格中的本地图片链接会自动嵌入图片并保留文字。分享会上传这些图片，请确认内容适合公开。',[string]$PreviousState='',[string]$ExampleSource='dist/导出示例',[string]$OnlineBuild='')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 if($Version -notmatch '^\d+\.\d+\.\d+$' -or $Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'){throw 'Invalid version or repository'}

@@ -10,7 +10,7 @@
    </ComboBox>
    <TextBlock Text="链接到期后失效。需要长期保存时，可直接导出 HTML 文件。" TextWrapping="Wrap" Foreground="#65796A" FontSize="12" Margin="0,0,0,6"/>
    <Border Background="#FFF3DA" Padding="12" CornerRadius="6" Margin="0,6,0,0">
-    <TextBlock TextWrapping="Wrap" Foreground="#775020" LineHeight="21" Text="将当前内容（含未保存的修改、图片、公式和流程图）转为 HTML，上传至 DropHTML。任何人都可能通过链接查看，请勿分享敏感内容。原稿不会改动。"/>
+    <TextBlock TextWrapping="Wrap" Foreground="#775020" LineHeight="21" Text="确认分享后，正文、未保存的修改、图片、公式和流程图将上传到 DropHTML。本地图片链接指向的原图也会一起上传。任何持有链接的人都能查看，请先确认内容适合公开。"/>
    </Border>
   </StackPanel>
   <StackPanel x:Name="Result" Visibility="Collapsed">

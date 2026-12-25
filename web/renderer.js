@@ -32,7 +32,7 @@ chrome.webview.addEventListener('message',({data:m})=>{
  if(m.kind!=='imageResult')return;const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(m.error)):p.resolve(m.data);
 });
 function check(ticket){if(ticket!==generation)throw new DOMException('预览已被更新的内容替代','AbortError');}
-// A local file link is not an embedded Markdown image. Keep the extra UI out of exports.
+// Preview loads nearby links lazily. Export must also resolve links outside the viewport.
 const linkedPictures=new WeakMap();
 const pictureViewer=document.createElement('dialog');
 pictureViewer.className='picture-viewer';
@@ -48,16 +48,17 @@ function localPicture(link){
  if(!/\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(decoded)||decoded.startsWith('/')||decoded.includes(':')||decoded.split('/').includes('..'))return;
  return path;
 }
-async function showPicture(link,expand){
+async function showPicture(link,expand,refresh=false){
  const item=linkedPictures.get(link);
  if(!item||!link.isConnected)return;
  const {thumb,path,directory}=item;
  try{
-  if(!thumb.naturalWidth){
+  if(refresh||!thumb.naturalWidth){
    item.pending??=nativeImage(path,directory).then(async data=>{
     if(!link.isConnected)return;
-    thumb.src=data;
+    if(thumb.src!==data)thumb.src=data;
     await thumb.decode();
+    imageAssets.set(thumb,{src:link.getAttribute('href'),data,wordData:null,linked:true});
     thumb.alt='';
     thumb.title='点击放大';
    }).finally(()=>{item.pending=null;});
@@ -70,9 +71,11 @@ async function showPicture(link,expand){
    pictureViewer.showModal();
   }
  }catch(error){
+  imageAssets.delete(thumb);
   thumb.removeAttribute('src');
   thumb.alt='图片不可用';
   thumb.title=error.message+'，点击重试';
+  if(refresh)throw error;
  }
 }
 const nearbyPictures=new IntersectionObserver(entries=>{
@@ -90,7 +93,7 @@ function addPictureLinks(fragment,directory){
   thumb.className='link-thumbnail';
   thumb.alt='';
   link.append(thumb);
-  linkedPictures.set(link,{thumb,path,directory});
+  linkedPictures.set(link,{thumb,path,directory,href:link.getAttribute('href')});
   nearbyPictures.observe(link);
  }
 }
@@ -175,6 +178,19 @@ async function loadImages(baseDirectory,warnings,ticket,refresh){
  }));
 }
 async function prepareExport(ticket){
+ const links=[...article.querySelectorAll('a')].filter(link=>linkedPictures.has(link));
+ let next=0;
+ async function loadNext(){
+  while(next<links.length){
+   check(ticket);
+   const link=links[next++];
+   nearbyPictures.unobserve(link);
+   try{await showPicture(link,false,true);}
+   catch(error){current.warnings.push('无法嵌入链接图片：'+linkedPictures.get(link).path+'（'+error.message+'）');}
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(4,links.length)},loadNext));
+ check(ticket);
  // Canvas conversion and large base64 snapshots are only needed for an export.
  for(const img of article.querySelectorAll('img')){
   const asset=imageAssets.get(img);if(!asset||asset.wordData||!/^data:image\/(svg\+xml|webp)/i.test(asset.data))continue;
@@ -190,6 +206,16 @@ async function prepareExport(ticket){
  current.warnings=[...new Set(current.warnings)];
 }
 window.ink={
+ // Chrome would otherwise write unusable https://inkstone.local/... actions into PDFs.
+ printing(active){
+  if(active&&pictureViewer.open)pictureViewer.close();
+  for(const link of article.querySelectorAll('a')){
+   const item=linkedPictures.get(link);
+   if(!item)continue;
+   if(active)link.removeAttribute('href');
+   else link.setAttribute('href',item.href);
+  }
+ },
  async render(payload){
   const ticket=++generation,position=scrollPosition();rendering=true;
   const changed=needsPatch||!current||current.source!==payload.source||current.baseDirectory!==payload.baseDirectory;
@@ -222,7 +248,13 @@ window.ink={
  },
  snapshot(){
   stats.snapshots++;const copy=article.cloneNode(true);
-  for(const thumb of copy.querySelectorAll('.link-thumbnail'))thumb.remove();
+  for(const thumb of copy.querySelectorAll('.link-thumbnail')){
+   const link=thumb.parentElement;
+   thumb.className='linked-image';
+   thumb.removeAttribute('title');
+   if(!thumb.hasAttribute('src'))thumb.replaceWith(document.createTextNode('（图片不可用）'));
+   link.replaceWith(...link.childNodes);
+  }
   for(const node of copy.querySelectorAll('[data-ink-start]')){node.removeAttribute('data-ink-start');node.removeAttribute('data-ink-end');}
   for(const node of copy.querySelectorAll('[data-ink-image-error]'))node.removeAttribute('data-ink-image-error');
   return {revision:current.revision,html:copy.innerHTML,headings:current.headings,warnings:current.warnings,

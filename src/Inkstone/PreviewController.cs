@@ -162,7 +162,12 @@ public sealed class PreviewController(WebView2 view) : IDisposable
         settings.MarginTop = settings.MarginBottom = 18 / 25.4; settings.MarginLeft = settings.MarginRight = 16 / 25.4;
         var temporary = Path.GetFullPath(destination) + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
-            if (!await view.CoreWebView2.PrintToPdfAsync(temporary, settings)) throw new IOException("PDF 导出未完成，请重试。");
+            await view.ExecuteScriptAsync("window.ink.printing(true)");
+            try
+            {
+                if (!await view.CoreWebView2.PrintToPdfAsync(temporary, settings)) throw new IOException("PDF 导出未完成，请重试。");
+            }
+            finally { await view.ExecuteScriptAsync("window.ink.printing(false)"); }
             File.Move(temporary, destination, true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
